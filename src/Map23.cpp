@@ -58,6 +58,7 @@ static void map23Log(const std::string& msg) {
 struct Map23 : Module {
 	enum ParamId {
 		SLOT_PARAM,
+		STATUS_PARAM,
 		LEARN_MAPPING_PARAM,
 		CONFIRM_MAPPING_PARAM,
 		CLEAR_SLOT_MAPPING_PARAM,
@@ -186,6 +187,15 @@ struct Map23 : Module {
 		}
 	};
 
+	struct StatusParamQuantity : ParamQuantity {
+		std::string getDisplayValueString() override {
+			Map23* m = dynamic_cast<Map23*>(module);
+			if (!m)
+				return "Idle";
+			return m->statusText;
+		}
+	};
+
 	std::array<SlotMapping, SLOT_COUNT> slots;
 	LearnState learnState = LEARN_IDLE;
 	std::string statusText = "Idle";
@@ -258,6 +268,9 @@ struct Map23 : Module {
 
 		configParam<SlotParamQuantity>(SLOT_PARAM, 0.f, SLOT_COUNT - 1, 0.f, "Slot");
 		paramQuantities[SLOT_PARAM]->snapEnabled = true;
+
+		configParam<StatusParamQuantity>(STATUS_PARAM, 0.f, 1.f, 0.f, "Status");
+		paramQuantities[STATUS_PARAM]->snapEnabled = true;
 
 		configButton(LEARN_MAPPING_PARAM, "Learn mapping");
 		configButton(CONFIRM_MAPPING_PARAM, "Confirm mapping");
@@ -1321,6 +1334,7 @@ struct Map23Widget : ModuleWidget {
 
 		// Slot navigation group
 		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(18.f, 36.f)), module, Map23::SLOT_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(32.f, 36.f)), module, Map23::STATUS_PARAM));
 
 		// Status feedback group (tabbable read-only text fields)
 		mappedTargetField = createWidget<ReadOnlyTextField>(mm2px(Vec(44.f, 31.f)));

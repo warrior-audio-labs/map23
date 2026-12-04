@@ -31,6 +31,7 @@
   <!-- Slot/navigation -->
   <text x="8" y="24" class="section">Slot</text>
   <text x="18" y="46" text-anchor="middle" class="label">Slot</text>
+  <text x="32" y="46" text-anchor="middle" class="label">Status</text>
 
   <!-- Actions -->
   <text x="8" y="52" class="section">Actions</text>
