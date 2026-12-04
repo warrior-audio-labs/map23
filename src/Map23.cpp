@@ -1019,15 +1019,10 @@ struct Map23 : Module {
 		if (learnTrigger.process(params[LEARN_MAPPING_PARAM].getValue() >= 0.5f)) {
 			startLearn();
 		}
-		// Ensure momentary button returns to off state for display consistency.
-		if (params[LEARN_MAPPING_PARAM].getValue() > 0.f)
-			params[LEARN_MAPPING_PARAM].setValue(0.f);
 
 		if (clearTrigger.process(params[CLEAR_SLOT_MAPPING_PARAM].getValue() >= 0.5f)) {
 			clearSelectedSlot();
 		}
-		if (params[CLEAR_SLOT_MAPPING_PARAM].getValue() > 0.f)
-			params[CLEAR_SLOT_MAPPING_PARAM].setValue(0.f);
 
 		// Target learn is handled in UI thread (widget step) to avoid engine-thread UI access.
 
