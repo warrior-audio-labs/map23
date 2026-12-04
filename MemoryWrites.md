@@ -123,6 +123,16 @@ Implemented (code-complete, not user-tested):
 - `9f33f41` Harden undo/history, missing-target feedback, and add last MIDI value field
 - `758dc11` Add conservative keyboard-friendly target-learn fallback
 - `0ef5a3c` Complete visual panel layout and align control positions
+- `0f5bc4d` Move target learn to UI thread and harden learn snapshot fallback
+
+## Sweep/fixes completed before test build
+- Moved target-learn touched-param/snapshot scanning from engine thread to UI thread (stability fix).
+- Added `needsLearnSnapshot` flag so snapshot capture happens in UI thread.
+- Kept conservative single-parameter-change fallback for keyboard workflows.
+- Verified build passes after sweep.
+
+## Test build
+- `dist/map23-build2-mac-arm64.vcvplugin` (build 2, mac-arm64)
 
 ## Next recommended step
-Do a code-side hardening/cleanup pass focused on target-capture reliability options (without risky heuristics), then prepare a clean build/package checklist for the end-of-cycle user test.
+User end-of-cycle test in VCV Rack + RackAccess. Then fix issues found from real feedback.
