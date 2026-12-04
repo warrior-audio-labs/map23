@@ -121,6 +121,7 @@ Implemented (code-complete, not user-tested):
 
 ## Latest commits
 - `9f33f41` Harden undo/history, missing-target feedback, and add last MIDI value field
+- `758dc11` Add conservative keyboard-friendly target-learn fallback
 
 ## Next recommended step
 Do a code-side hardening/cleanup pass focused on target-capture reliability options (without risky heuristics), then prepare a clean build/package checklist for the end-of-cycle user test.
