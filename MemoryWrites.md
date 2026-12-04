@@ -93,32 +93,34 @@ This file records what has been done so far and the current project state.
 - Known warning: libc++ platform support warning from SDK/toolchain setup (no build error).
 
 ## Current code implementation status (map23)
-Implemented (code-complete/skeleton level, not user-tested):
+Implemented (code-complete, not user-tested):
 - 92-slot focused-slot data model.
 - Standard Rack params with clear labels: `Slot`, `Learn mapping`, `Clear slot mapping`, `Slot enabled`, `Message type`, `MIDI channel`, `MIDI number`, `Minimum`, `Maximum`, `Slew`.
-- Tabbable read-only text fields for `Mapped target` and `Mapping status`.
+- Tabbable read-only text fields for `Mapped target`, `Mapping status`, and `Last MIDI value` (in tab order).
 - Streamlined learn state machine (target listen -> MIDI listen -> auto-save mapping; cancel by pressing Learn again).
 - MIDI input device selection via context menu (`appendMidiMenu`).
-- Basic target capture using touched parameter.
+- Target capture using touched parameter (standard Rack touched-param path).
 - MIDI auto-detect/capture for CC/Note/Pitch Bend/14-bit CC/NRPN (with fallbacks/manual override).
 - MIDI-to-parameter mapping application with min/max/slew.
 - Patch JSON save/load for mappings and MIDI input settings.
 - Export/import mappings JSON (`map23-mappings` formatVersion 1) via context menu.
 - Context menu actions: clear selected slot, copy selected slot, paste selected slot, clear all slots, export/import JSON.
-- Undo/history integration for menu actions (clear/copy-paste/import/clear-all paths where applicable).
+- Undo/history integration:
+  - Menu actions (clear/copy/paste/import/clear-all) push ModuleChange history.
+  - Learn-capture MIDI mapping commits capture undo state and are flushed from UI thread.
+  - On-panel clear button uses the same undo capture path.
+- Missing-target feedback: selected slot shows `(missing)` in mapped target text and status reports `Missing target` when target module/param no longer exists.
+- Control grouping/layout pass: controls grouped as slot/navigation, status feedback, learn/clear actions, MIDI mapping settings, output range/smoothing.
 
-## Known gaps / next reliability-hardening steps
-- Target capture robustness is still based on touched-parameter detection; needs safer RackAccess keyboard workflow verification/refinement.
-- Undo/history is not yet integrated for learn-capture commits or on-panel button actions processed in the audio/module loop.
-- Missing-target handling is basic (skips missing module); needs clearer accessible per-slot missing-target state/feedback.
-- `Last MIDI value` is not yet exposed as an accessible control/field in tab order.
-- NRPN 14-bit data handling is improved but still simplified in places.
-- 14-bit CC learn falls back to plain CC when no LSB follows (safe, but can be refined).
-- Panel/layout is placeholder and needs final accessible grouping/order polish.
+## Known gaps / remaining work
+- Target capture robustness may still need refinement for some RackAccess keyboard workflows because it relies on touched-parameter detection.
+- NRPN 14-bit data handling is improved but still simplified in some cases.
+- 14-bit CC learn falls back to plain CC when no LSB follows (safe fallback; manual override available).
+- Panel is still a placeholder visual layout (functional/tab order is in place).
 - No user runtime testing has been performed (by design; user tests at end of full build cycle).
 
+## Latest commits
+- `9f33f41` Harden undo/history, missing-target feedback, and add last MIDI value field
+
 ## Next recommended step
-Reliability/hardening pass:
-1. Add undo/history coverage for mapping changes not triggered by menus (learn capture + button actions) using a safe pattern.
-2. Harden target capture and missing-target feedback.
-3. Expose `Last MIDI value` as an accessible read-only field in tab order.
+Do a code-side hardening/cleanup pass focused on target-capture reliability options (without risky heuristics), then prepare a clean build/package checklist for the end-of-cycle user test.
