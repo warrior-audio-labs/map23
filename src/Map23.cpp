@@ -1226,53 +1226,41 @@ struct Map23Widget : ModuleWidget {
 		setPanel(createPanel(asset::plugin(pluginInstance, "res/Map23.svg")));
 
 		// Controls in logical top-to-bottom order for RackAccess.
-		// Grouped sensibly: slot/navigation, target/status, learn/clear actions, mapping settings, range settings.
-		float x = 10.f;
-		float y = 28.f;
-		float dy = 8.5f;
+		// Grouped sensibly: slot/navigation, status feedback, learn/clear actions, MIDI mapping settings, output range/smoothing.
 
 		// Slot navigation group
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::SLOT_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(18.f, 36.f)), module, Map23::SLOT_PARAM));
 
 		// Status feedback group (tabbable read-only text fields)
-		mappedTargetField = createWidget<ReadOnlyTextField>(mm2px(Vec(22.f, 8.f)));
-		mappedTargetField->box.size = mm2px(Vec(94.f, 8.f));
+		mappedTargetField = createWidget<ReadOnlyTextField>(mm2px(Vec(44.f, 31.f)));
+		mappedTargetField->box.size = mm2px(Vec(100.f, 8.f));
 		mappedTargetField->setLockedText(module ? ("Mapped target: " + module->mappedTargetText) : "Mapped target: Empty");
 		addChild(mappedTargetField);
 
-		statusField = createWidget<ReadOnlyTextField>(mm2px(Vec(22.f, 17.f)));
-		statusField->box.size = mm2px(Vec(94.f, 8.f));
+		statusField = createWidget<ReadOnlyTextField>(mm2px(Vec(44.f, 44.f)));
+		statusField->box.size = mm2px(Vec(100.f, 8.f));
 		statusField->setLockedText(module ? ("Mapping status: " + module->statusText) : "Mapping status: Idle");
 		addChild(statusField);
 
-		lastMidiValueField = createWidget<ReadOnlyTextField>(mm2px(Vec(22.f, 26.f)));
-		lastMidiValueField->box.size = mm2px(Vec(94.f, 8.f));
+		lastMidiValueField = createWidget<ReadOnlyTextField>(mm2px(Vec(44.f, 57.f)));
+		lastMidiValueField->box.size = mm2px(Vec(100.f, 8.f));
 		lastMidiValueField->setLockedText(module ? ("Last MIDI value: " + module->lastMidiValueText) : "Last MIDI value: None");
 		addChild(lastMidiValueField);
 
 		// Learn/clear action group
-		y += dy;
-		addParam(createParamCentered<VCVButton>(mm2px(Vec(x, y)), module, Map23::LEARN_MAPPING_PARAM));
-		y += dy;
-		addParam(createParamCentered<VCVButton>(mm2px(Vec(x, y)), module, Map23::CLEAR_SLOT_MAPPING_PARAM));
-		y += dy;
-		addParam(createParamCentered<CKSS>(mm2px(Vec(x, y)), module, Map23::SLOT_ENABLED_PARAM));
+		addParam(createParamCentered<VCVButton>(mm2px(Vec(18.f, 58.f)), module, Map23::LEARN_MAPPING_PARAM));
+		addParam(createParamCentered<VCVButton>(mm2px(Vec(18.f, 72.f)), module, Map23::CLEAR_SLOT_MAPPING_PARAM));
+		addParam(createParamCentered<CKSS>(mm2px(Vec(18.f, 86.f)), module, Map23::SLOT_ENABLED_PARAM));
 
 		// MIDI mapping settings group
-		y += dy;
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MESSAGE_TYPE_PARAM));
-		y += dy;
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MIDI_CHANNEL_PARAM));
-		y += dy;
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MIDI_NUMBER_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(18.f, 108.f)), module, Map23::MESSAGE_TYPE_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(54.f, 108.f)), module, Map23::MIDI_CHANNEL_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(90.f, 108.f)), module, Map23::MIDI_NUMBER_PARAM));
 
 		// Output range/smoothing group
-		y += dy;
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MIN_PARAM));
-		y += dy;
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MAX_PARAM));
-		y += dy;
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::SLEW_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(54.f, 122.f)), module, Map23::MIN_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(90.f, 122.f)), module, Map23::MAX_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(126.f, 122.f)), module, Map23::SLEW_PARAM));
 	}
 
 	void step() override {
