@@ -115,6 +115,7 @@ struct Map23 : Module {
 		float mappedValue = 0.f;
 		float smoothedValue = 0.f;
 		bool hasSmoothedValue = false;
+		bool toggleState = false;
 	};
 
 	struct MidiNumberParamQuantity : ParamQuantity {
@@ -930,11 +931,15 @@ struct Map23 : Module {
 				value = data2;
 			}
 			else if (slot.messageType == MESSAGE_NOTE && (status == 0x9 || status == 0x8) && (int) data1 == slot.midiNumber) {
-				matched = true;
-				if (status == 0x8 || data2 == 0)
-					value = 0;
-				else
-					value = data2;
+				// Toggle on note-on (velocity > 0). Ignore note-off.
+				if (status == 0x9 && data2 > 0) {
+					slot.toggleState = !slot.toggleState;
+					matched = true;
+					value = slot.toggleState ? 127 : 0;
+				}
+				else {
+					continue;
+				}
 			}
 			else if (slot.messageType == MESSAGE_PITCH_BEND && status == 0xe) {
 				matched = true;
