@@ -664,7 +664,13 @@ struct Map23 : Module {
 	}
 
 	bool isOwnParam(int64_t moduleId, int paramId) const {
-		return moduleId == this->id && paramId >= 0 && paramId < PARAMS_LEN;
+		if (moduleId == this->id)
+			return true;
+		Module* m = APP ? APP->engine->getModule(moduleId) : NULL;
+		if (m && m->model == modelMap23)
+			return true;
+		(void) paramId;
+		return false;
 	}
 
 	void takeLearnParamSnapshot() {
