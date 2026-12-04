@@ -116,12 +116,13 @@ Implemented (code-complete, not user-tested):
 - Target capture robustness may still need refinement for some RackAccess keyboard workflows because it relies on touched-parameter detection.
 - NRPN 14-bit data handling is improved but still simplified in some cases.
 - 14-bit CC learn falls back to plain CC when no LSB follows (safe fallback; manual override available).
-- Panel is still a placeholder visual layout (functional/tab order is in place).
+- Panel visual layout completed (functional grouped layout aligned to controls; can still be refined after user testing).
 - No user runtime testing has been performed (by design; user tests at end of full build cycle).
 
 ## Latest commits
 - `9f33f41` Harden undo/history, missing-target feedback, and add last MIDI value field
 - `758dc11` Add conservative keyboard-friendly target-learn fallback
+- `0ef5a3c` Complete visual panel layout and align control positions
 
 ## Next recommended step
 Do a code-side hardening/cleanup pass focused on target-capture reliability options (without risky heuristics), then prepare a clean build/package checklist for the end-of-cycle user test.
