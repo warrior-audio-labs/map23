@@ -1310,6 +1310,7 @@ struct Map23Widget : ModuleWidget {
 	ReadOnlyTextField* mappedTargetField = nullptr;
 	ReadOnlyTextField* statusField = nullptr;
 	ReadOnlyTextField* lastMidiValueField = nullptr;
+	bool commandLWasHeld = false;
 
 	Map23Widget(Map23* module) {
 		setModule(module);
@@ -1365,6 +1366,39 @@ struct Map23Widget : ModuleWidget {
 		}
 		module->processLearnTargetUI();
 		module->flushUndoCapture();
+
+		// Fallback shortcut polling (helps when key events are consumed by focused widgets).
+		bool moduleHasFocus = false;
+		if (APP && APP->event) {
+			Widget* hovered = APP->event->hoveredWidget;
+			Widget* selected = APP->event->selectedWidget;
+			for (Widget* w = hovered; w; w = w->parent) {
+				if (w == this) { moduleHasFocus = true; break; }
+			}
+			for (Widget* w = selected; w && !moduleHasFocus; w = w->parent) {
+				if (w == this) { moduleHasFocus = true; break; }
+			}
+		}
+		if (moduleHasFocus && APP && APP->window && APP->window->win) {
+			int lState = glfwGetKey(APP->window->win, GLFW_KEY_L);
+			bool cmdHeld =
+				glfwGetKey(APP->window->win, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS ||
+				glfwGetKey(APP->window->win, GLFW_KEY_RIGHT_SUPER) == GLFW_PRESS ||
+				glfwGetKey(APP->window->win, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
+				glfwGetKey(APP->window->win, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
+			bool comboHeld = (lState == GLFW_PRESS) && cmdHeld;
+			if (comboHeld && !commandLWasHeld) {
+				map23Log(string::f("[map23] Command+L shortcut triggered. slot=%d", module->getSelectedSlotIndex() + 1));
+				if (module->learnState == Map23::LEARN_MIDI && module->hasPendingMidi) {
+					module->confirmPendingMapping();
+				}
+				else {
+					module->startLearn();
+				}
+			}
+			commandLWasHeld = comboHeld;
+		}
+
 		if (mappedTargetField)
 			mappedTargetField->setLockedText("Mapped target: " + module->mappedTargetText);
 		if (statusField) {
