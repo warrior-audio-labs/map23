@@ -1324,6 +1324,21 @@ struct Map23Widget : ModuleWidget {
 			lastMidiValueField->setLockedText("Last MIDI value: " + module->lastMidiValueText);
 	}
 
+	void onHoverKey(const event::HoverKey& e) override {
+		Map23* module = getModule<Map23>();
+		if (module && e.action == GLFW_PRESS && (e.mods & RACK_MOD_ALT) && (e.key == GLFW_KEY_ENTER || e.key == GLFW_KEY_KP_ENTER)) {
+			if (module->learnState == Map23::LEARN_MIDI && module->hasPendingMidi) {
+				module->confirmPendingMapping();
+			}
+			else {
+				module->startLearn();
+			}
+			e.consume(this);
+			return;
+		}
+		ModuleWidget::onHoverKey(e);
+	}
+
 	void appendContextMenu(Menu* menu) override {
 		Map23* module = getModule<Map23>();
 		if (!module)
