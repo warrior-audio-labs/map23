@@ -269,7 +269,7 @@ struct Map23 : Module {
 		configParam<SlotParamQuantity>(SLOT_PARAM, 0.f, SLOT_COUNT - 1, 0.f, "Slot");
 		paramQuantities[SLOT_PARAM]->snapEnabled = true;
 
-		configParam<StatusParamQuantity>(STATUS_PARAM, 0.f, 1.f, 0.f, "Status");
+		configParam<StatusParamQuantity>(STATUS_PARAM, 0.f, 31.f, 0.f, "Status");
 		paramQuantities[STATUS_PARAM]->snapEnabled = true;
 
 		configButton(LEARN_MAPPING_PARAM, "Learn mapping");
@@ -343,6 +343,11 @@ struct Map23 : Module {
 		if (statusText != text) {
 			statusText = text;
 			statusChangedForUI = true;
+			// Bump Status param value so RackAccess can announce value changes when focused.
+			float v = params[STATUS_PARAM].getValue();
+			v += 1.f;
+			if (v > 31.f) v = 0.f;
+			params[STATUS_PARAM].setValue(v);
 		}
 	}
 
@@ -1158,7 +1163,7 @@ struct Map23 : Module {
 		// Missing target feedback for selected slot (do not override active learn states).
 		if (learnState == LEARN_IDLE) {
 			if (selected.hasTarget && isSlotTargetMissing(selected)) {
-				statusText = "Missing target";
+				setStatus("Missing target");
 			}
 		}
 
