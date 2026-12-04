@@ -7,6 +7,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -183,6 +184,9 @@ struct Map23 : Module {
 	midi::InputQueue midiInput;
 	int64_t lastTouchedModuleId = -1;
 	int lastTouchedParamId = -1;
+	std::vector<float> learnParamSnapshot;
+	std::vector<int64_t> learnParamModuleIds;
+	std::vector<int> learnParamIds;
 
 	// 14-bit CC / NRPN detection helpers
 	bool nrpnMsbSeen = false;
@@ -358,6 +362,7 @@ struct Map23 : Module {
 		lastTouchedModuleId = -1;
 		lastTouchedParamId = -1;
 		resetMidiDetectionState();
+		takeLearnParamSnapshot();
 		setStatus("Listening for target parameter");
 	}
 
@@ -583,6 +588,24 @@ struct Map23 : Module {
 
 	bool isOwnParam(int64_t moduleId, int paramId) const {
 		return moduleId == this->id && paramId >= 0 && paramId < PARAMS_LEN;
+	}
+
+	void takeLearnParamSnapshot() {
+		learnParamSnapshot.clear();
+		learnParamModuleIds.clear();
+		learnParamIds.clear();
+		if (!APP || !APP->scene || !APP->scene->rack)
+			return;
+		for (ModuleWidget* mw : APP->scene->rack->getModules()) {
+			Module* m = mw ? mw->module : NULL;
+			if (!m || m->id == this->id)
+				continue;
+			for (size_t p = 0; p < m->params.size(); p++) {
+				learnParamModuleIds.push_back(m->id);
+				learnParamIds.push_back((int) p);
+				learnParamSnapshot.push_back(m->params[p].getValue());
+			}
+		}
 	}
 
 	void captureTargetParam(Module* targetModule, int paramId) {
@@ -958,6 +981,44 @@ struct Map23 : Module {
 				}
 			}
 
+			// Conservative fallback: if no touched param was captured, detect a single changed parameter.
+			// This helps keyboard-driven workflows where touchedParam may not be set.
+			if (learnState == LEARN_TARGET && !touched && APP && APP->scene && APP->scene->rack) {
+				int changedCount = 0;
+				int64_t changedModuleId = -1;
+				int changedParamId = -1;
+				Module* changedModule = nullptr;
+
+				size_t snapshotIndex = 0;
+				for (ModuleWidget* mw : APP->scene->rack->getModules()) {
+					Module* m = mw ? mw->module : NULL;
+					if (!m || m->id == this->id)
+						continue;
+					for (size_t p = 0; p < m->params.size(); p++) {
+						float current = m->params[p].getValue();
+						float baseline = (snapshotIndex < learnParamSnapshot.size()) ? learnParamSnapshot[snapshotIndex] : current;
+						if (std::fabs(current - baseline) >= 0.001f) {
+							changedCount++;
+							changedModuleId = m->id;
+							changedParamId = (int) p;
+							changedModule = m;
+							if (changedCount > 1)
+								break;
+						}
+						snapshotIndex++;
+					}
+					if (changedCount > 1)
+						break;
+				}
+
+				if (changedCount == 1 && changedModule && !isOwnParam(changedModuleId, changedParamId)) {
+					if (changedModuleId != lastTouchedModuleId || changedParamId != lastTouchedParamId) {
+						lastTouchedModuleId = changedModuleId;
+						lastTouchedParamId = changedParamId;
+						captureTargetParam(changedModule, changedParamId);
+					}
+				}
+			}
 		}
 
 		// MIDI.
