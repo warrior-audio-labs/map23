@@ -1,9 +1,11 @@
 #include "plugin.hpp"
+#include <osdialog.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <string>
 
 namespace {
@@ -182,6 +184,24 @@ struct Map23 : Module {
 	bool cc14MsbSeen[32] = {};
 	uint8_t cc14MsbValue[32] = {};
 
+	// Pending learn state for disambiguation
+	bool pendingLearn = false;
+	midi::Message pendingMsg;
+	MessageType pendingType = MESSAGE_CC;
+	int pendingChannel = 0;
+	int pendingNumber = 0;
+	int pendingValue = 0;
+	int pendingValue2 = -1;
+	int64_t pendingFrame = 0;
+
+	// Runtime NRPN/14-bit tracking
+	int runtimeNrpnMsb[16] = {};
+	int runtimeNrpnLsb[16] = {};
+	bool runtimeNrpnMsbSeen[16] = {};
+	bool runtimeNrpnLsbSeen[16] = {};
+	int runtimeCc14MsbValue[16][32] = {};
+	bool runtimeCc14MsbSeen[16][32] = {};
+
 	Map23() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
 
@@ -270,6 +290,9 @@ struct Map23 : Module {
 		nrpnLsb = 0;
 		std::memset(cc14MsbSeen, 0, sizeof(cc14MsbSeen));
 		std::memset(cc14MsbValue, 0, sizeof(cc14MsbValue));
+		pendingLearn = false;
+		pendingFrame = 0;
+		pendingValue2 = -1;
 	}
 
 	void clearSelectedSlot() {
@@ -290,6 +313,119 @@ struct Map23 : Module {
 		lastMidiValueText = "None";
 		setStatus("All mappings cleared");
 		updateDisplayTexts();
+	}
+
+	json_t* mappingsToJson() {
+		json_t* rootJ = json_object();
+		json_object_set_new(rootJ, "format", json_string("map23-mappings"));
+		json_object_set_new(rootJ, "formatVersion", json_integer(1));
+		json_t* slotsJ = json_array();
+		for (int i = 0; i < SLOT_COUNT; i++) {
+			const SlotMapping& slot = slots[i];
+			json_t* slotJ = json_object();
+			json_object_set_new(slotJ, "slot", json_integer(i + 1));
+			json_object_set_new(slotJ, "enabled", json_boolean(slot.enabled));
+			json_object_set_new(slotJ, "hasTarget", json_boolean(slot.hasTarget));
+			json_object_set_new(slotJ, "targetModuleId", json_integer((json_int_t) slot.targetModuleId));
+			json_object_set_new(slotJ, "targetParamId", json_integer(slot.targetParamId));
+			json_object_set_new(slotJ, "targetModuleName", json_string(slot.targetModuleName.c_str()));
+			json_object_set_new(slotJ, "targetParamName", json_string(slot.targetParamName.c_str()));
+			json_object_set_new(slotJ, "messageType", json_integer((int) slot.messageType));
+			json_object_set_new(slotJ, "midiChannel", json_integer(slot.midiChannel));
+			json_object_set_new(slotJ, "midiNumber", json_integer(slot.midiNumber));
+			json_object_set_new(slotJ, "midiNumber2", json_integer(slot.midiNumber2));
+			json_object_set_new(slotJ, "minValue", json_real(slot.minValue));
+			json_object_set_new(slotJ, "maxValue", json_real(slot.maxValue));
+			json_object_set_new(slotJ, "slewMs", json_real(slot.slewMs));
+			json_array_append_new(slotsJ, slotJ);
+		}
+		json_object_set_new(rootJ, "slots", slotsJ);
+		return rootJ;
+	}
+
+	bool mappingsFromJson(json_t* rootJ) {
+		if (!rootJ || !json_is_object(rootJ))
+			return false;
+		json_t* formatJ = json_object_get(rootJ, "format");
+		if (!formatJ || !json_is_string(formatJ) || std::string(json_string_value(formatJ)) != "map23-mappings")
+			return false;
+		json_t* slotsJ = json_object_get(rootJ, "slots");
+		if (!slotsJ || !json_is_array(slotsJ))
+			return false;
+
+		std::array<SlotMapping, SLOT_COUNT> newSlots = slots;
+		size_t slotCount = std::min((size_t) SLOT_COUNT, json_array_size(slotsJ));
+		for (size_t i = 0; i < slotCount; i++) {
+			json_t* slotJ = json_array_get(slotsJ, i);
+			if (!slotJ || !json_is_object(slotJ))
+				continue;
+			SlotMapping& slot = newSlots[i];
+			json_t* enabledJ = json_object_get(slotJ, "enabled");
+			if (enabledJ) slot.enabled = json_boolean_value(enabledJ);
+			json_t* hasTargetJ = json_object_get(slotJ, "hasTarget");
+			if (hasTargetJ) slot.hasTarget = json_boolean_value(hasTargetJ);
+			json_t* targetModuleIdJ = json_object_get(slotJ, "targetModuleId");
+			if (targetModuleIdJ) slot.targetModuleId = (int64_t) json_integer_value(targetModuleIdJ);
+			json_t* targetParamIdJ = json_object_get(slotJ, "targetParamId");
+			if (targetParamIdJ) slot.targetParamId = (int) json_integer_value(targetParamIdJ);
+			json_t* targetModuleNameJ = json_object_get(slotJ, "targetModuleName");
+			if (targetModuleNameJ && json_is_string(targetModuleNameJ)) slot.targetModuleName = json_string_value(targetModuleNameJ);
+			json_t* targetParamNameJ = json_object_get(slotJ, "targetParamName");
+			if (targetParamNameJ && json_is_string(targetParamNameJ)) slot.targetParamName = json_string_value(targetParamNameJ);
+			json_t* messageTypeJ = json_object_get(slotJ, "messageType");
+			if (messageTypeJ) slot.messageType = (MessageType) clamp((int) json_integer_value(messageTypeJ), 0, MESSAGE_TYPE_LEN - 1);
+			json_t* midiChannelJ = json_object_get(slotJ, "midiChannel");
+			if (midiChannelJ) slot.midiChannel = clamp((int) json_integer_value(midiChannelJ), 0, 16);
+			json_t* midiNumberJ = json_object_get(slotJ, "midiNumber");
+			if (midiNumberJ) slot.midiNumber = clamp((int) json_integer_value(midiNumberJ), 0, 16383);
+			json_t* midiNumber2J = json_object_get(slotJ, "midiNumber2");
+			if (midiNumber2J) slot.midiNumber2 = clamp((int) json_integer_value(midiNumber2J), 0, 127);
+			json_t* minValueJ = json_object_get(slotJ, "minValue");
+			if (minValueJ) slot.minValue = clamp((float) json_real_value(minValueJ), 0.f, 1.f);
+			json_t* maxValueJ = json_object_get(slotJ, "maxValue");
+			if (maxValueJ) slot.maxValue = clamp((float) json_real_value(maxValueJ), 0.f, 1.f);
+			json_t* slewMsJ = json_object_get(slotJ, "slewMs");
+			if (slewMsJ) slot.slewMs = clamp((float) json_real_value(slewMsJ), 0.f, 2000.f);
+		}
+
+		slots = newSlots;
+		syncParamsFromSelectedSlot();
+		updateDisplayTexts();
+		setStatus("Import completed");
+		return true;
+	}
+
+	void exportMappingsDialog() {
+		char* path = osdialog_file(OSDIALOG_SAVE, NULL, "map23-mappings.json", NULL);
+		if (!path)
+			return;
+		json_t* rootJ = mappingsToJson();
+		if (!rootJ) {
+			std::free(path);
+			setStatus("Export failed");
+			return;
+		}
+		int rc = json_dump_file(rootJ, path, JSON_INDENT(2));
+		json_decref(rootJ);
+		std::free(path);
+		setStatus(rc == 0 ? "Export completed" : "Export failed");
+	}
+
+	void importMappingsDialog() {
+		char* path = osdialog_file(OSDIALOG_OPEN, NULL, NULL, NULL);
+		if (!path)
+			return;
+		json_error_t error;
+		json_t* rootJ = json_load_file(path, 0, &error);
+		std::free(path);
+		if (!rootJ) {
+			setStatus("Import failed");
+			return;
+		}
+		bool ok = mappingsFromJson(rootJ);
+		json_decref(rootJ);
+		if (!ok)
+			setStatus("Import failed");
 	}
 
 	void syncParamsFromSelectedSlot() {
@@ -410,18 +546,35 @@ struct Map23 : Module {
 		return slot.minValue + normalized * (slot.maxValue - slot.minValue);
 	}
 
+	void commitPendingLearn() {
+		if (!pendingLearn)
+			return;
+		applyMidiToSelectedSlot(pendingType, pendingChannel, pendingNumber, pendingValue, pendingValue2);
+		pendingLearn = false;
+	}
+
 	void processMidiLearnMessage(const midi::Message& msg) {
 		const uint8_t status = msg.getStatus();
 		const uint8_t channel = msg.getChannel(); // 0-15
 		const uint8_t data1 = msg.getNote();
 		const uint8_t data2 = msg.getValue();
 
+		// If a previous MSB CC is pending and this is not its matching LSB, commit fallback CC first.
+		if (pendingLearn) {
+			bool isMatchingLsb = (status == 0xb && data1 >= 32 && data1 < 64 && cc14MsbSeen[data1 - 32] && ((int) channel + 1 == pendingChannel));
+			if (!isMatchingLsb) {
+				commitPendingLearn();
+				if (learnState == LEARN_IDLE)
+					return;
+			}
+		}
+
 		if (status == 0xb) {
 			// Control Change
 			uint8_t cc = data1;
 			uint8_t ccValue = data2;
 
-			// NRPN detection
+			// NRPN address messages
 			if (cc == 99) {
 				nrpnMsb = ccValue;
 				nrpnMsbSeen = true;
@@ -432,39 +585,37 @@ struct Map23 : Module {
 				nrpnLsbSeen = true;
 				return;
 			}
-			if (cc == 6 && nrpnMsbSeen && nrpnLsbSeen) {
+			if ((cc == 6 || cc == 38) && nrpnMsbSeen && nrpnLsbSeen) {
 				int nrpnNumber = (nrpnMsb << 7) | nrpnLsb;
-				int nrpnValue = ccValue;
-				// If LSB data (38) comes later, we still have a valid capture from MSB.
-				applyMidiToSelectedSlot(MESSAGE_NRPN, (int) channel + 1, nrpnNumber, nrpnValue);
-				return;
-			}
-			if (cc == 38 && nrpnMsbSeen && nrpnLsbSeen) {
-				int nrpnNumber = (nrpnMsb << 7) | nrpnLsb;
-				int nrpnValue = ccValue; // simplified
+				int nrpnValue = (int) ccValue * 128; // simplified 14-bit-ish scaling from MSB
 				applyMidiToSelectedSlot(MESSAGE_NRPN, (int) channel + 1, nrpnNumber, nrpnValue);
 				return;
 			}
 
-			// 14-bit CC detection: MSB 0-31, LSB 32-63
-			if (cc < 32) {
-				cc14MsbSeen[cc] = true;
-				cc14MsbValue[cc] = ccValue;
-				// Don't commit yet; wait to see if LSB arrives. But if user moves only MSB, fallback is manual.
-				// Store temporary as CC fallback by not returning? We'll return and wait for LSB.
-				// To avoid getting stuck, capture as plain CC if this looks like normal CC use.
-				// Practical fallback: treat as CC immediately.
-				applyMidiToSelectedSlot(MESSAGE_CC, (int) channel + 1, cc, ccValue);
-				return;
-			}
+			// 14-bit CC: LSB arrives for a previously seen MSB
 			if (cc >= 32 && cc < 64) {
 				int msbIndex = cc - 32;
 				if (cc14MsbSeen[msbIndex]) {
-					int value14 = ((int) cc14MsbValue[msbIndex] << 7) | ccValue;
+					int value14 = ((int) cc14MsbValue[msbIndex] << 7) | (int) ccValue;
 					applyMidiToSelectedSlot(MESSAGE_14BIT_CC, (int) channel + 1, msbIndex, value14, cc);
 					return;
 				}
+				// No MSB seen; treat as plain CC.
 				applyMidiToSelectedSlot(MESSAGE_CC, (int) channel + 1, cc, ccValue);
+				return;
+			}
+
+			// 14-bit CC: MSB may be followed by LSB. Hold briefly.
+			if (cc < 32) {
+				cc14MsbSeen[cc] = true;
+				cc14MsbValue[cc] = ccValue;
+				pendingLearn = true;
+				pendingType = MESSAGE_CC; // fallback if no LSB follows
+				pendingChannel = (int) channel + 1;
+				pendingNumber = cc;
+				pendingValue = ccValue;
+				pendingValue2 = -1;
+				pendingFrame = argsFrame;
 				return;
 			}
 
@@ -476,12 +627,7 @@ struct Map23 : Module {
 		if (status == 0x9) {
 			// Note on
 			uint8_t velocity = data2;
-			if (velocity == 0) {
-				applyMidiToSelectedSlot(MESSAGE_NOTE, (int) channel + 1, data1, 0);
-			}
-			else {
-				applyMidiToSelectedSlot(MESSAGE_NOTE, (int) channel + 1, data1, velocity);
-			}
+			applyMidiToSelectedSlot(MESSAGE_NOTE, (int) channel + 1, data1, (velocity == 0) ? 0 : velocity);
 			return;
 		}
 
@@ -508,6 +654,13 @@ struct Map23 : Module {
 			if (learnState == LEARN_IDLE)
 				break;
 		}
+		// If we captured a possible 14-bit MSB but no LSB arrived, commit fallback CC.
+		if (learnState == LEARN_MIDI && pendingLearn) {
+			// ~0.25s timeout at 60fps worth of frames; argsFrame is engine frame count.
+			if ((argsFrame - pendingFrame) > 120) {
+				commitPendingLearn();
+			}
+		}
 	}
 
 	void processMappedMidiMessage(const midi::Message& msg) {
@@ -515,6 +668,22 @@ struct Map23 : Module {
 		const uint8_t channel = msg.getChannel(); // 0-15
 		const uint8_t data1 = msg.getNote();
 		const uint8_t data2 = msg.getValue();
+
+		// Track runtime NRPN address and 14-bit CC components per MIDI channel.
+		if (status == 0xb) {
+			if (data1 == 99) {
+				runtimeNrpnMsb[channel] = data2;
+				runtimeNrpnMsbSeen[channel] = true;
+			}
+			else if (data1 == 98) {
+				runtimeNrpnLsb[channel] = data2;
+				runtimeNrpnLsbSeen[channel] = true;
+			}
+			else if (data1 < 32) {
+				runtimeCc14MsbSeen[channel][data1] = true;
+				runtimeCc14MsbValue[channel][data1] = data2;
+			}
+		}
 
 		for (int i = 0; i < SLOT_COUNT; i++) {
 			SlotMapping& slot = slots[i];
@@ -542,23 +711,31 @@ struct Map23 : Module {
 				value = ((int) data2 << 7 | (int) data1) - 8192;
 			}
 			else if (slot.messageType == MESSAGE_14BIT_CC && status == 0xb) {
-				// Simplified runtime: accept MSB CC and use as 7-bit mapped into 14-bit range.
-				// Full MSB/LSB pair tracking is a follow-up refinement.
-				if ((int) data1 == slot.midiNumber) {
+				int msbCc = slot.midiNumber;
+				int lsbCc = msbCc + 32;
+				if ((int) data1 == lsbCc && runtimeCc14MsbSeen[channel][msbCc]) {
+					matched = true;
+					value = ((int) runtimeCc14MsbValue[channel][msbCc] << 7) | (int) data2;
+				}
+				else if ((int) data1 == msbCc) {
+					// MSB-only update; keep coarse value until LSB arrives.
 					matched = true;
 					value = ((int) data2 << 7);
 				}
-				else if ((int) data1 == slot.midiNumber2) {
-					matched = true;
-					value = ((int) data2 << 7); // simplified
-				}
 			}
 			else if (slot.messageType == MESSAGE_NRPN && status == 0xb) {
-				// Simplified runtime NRPN handling: map CC6 data as value when NRPN address was learned.
-				// Full NRPN address tracking is a follow-up refinement.
-				if (data1 == 6 || data1 == 38) {
-					matched = true;
-					value = (int) data2 * 128;
+				if (runtimeNrpnMsbSeen[channel] && runtimeNrpnLsbSeen[channel]) {
+					int currentNrpn = ((int) runtimeNrpnMsb[channel] << 7) | (int) runtimeNrpnLsb[channel];
+					if (currentNrpn == slot.midiNumber) {
+						if (data1 == 6) {
+							matched = true;
+							value = ((int) data2 << 7); // MSB data
+						}
+						else if (data1 == 38) {
+							matched = true;
+							value = (int) data2; // LSB data (simplified)
+						}
+					}
 				}
 			}
 
@@ -905,6 +1082,14 @@ struct Map23Widget : ModuleWidget {
 		}));
 		menu->addChild(createMenuItem("Clear all slot mappings", "", [=]() {
 			module->clearAllSlots();
+		}));
+
+		menu->addChild(new MenuSeparator);
+		menu->addChild(createMenuItem("Export mappings (JSON)...", "", [=]() {
+			module->exportMappingsDialog();
+		}));
+		menu->addChild(createMenuItem("Import mappings (JSON)...", "", [=]() {
+			module->importMappingsDialog();
 		}));
 	}
 };
