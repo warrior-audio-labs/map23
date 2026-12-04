@@ -8,6 +8,7 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <ctime>
 
 namespace {
 
@@ -33,6 +34,26 @@ struct MidiNumberQuantity : ParamQuantity {
 		return ParamQuantity::getDisplayValueString();
 	}
 };
+
+static void map23Log(const std::string& msg) {
+	INFO("%s", msg.c_str());
+	// Also append to a dedicated debug log for easy scanning.
+	std::string path = rack::asset::user("map23-debug.log");
+	FILE* f = std::fopen(path.c_str(), "a");
+	if (f) {
+		std::time_t t = std::time(nullptr);
+		std::tm tm{};
+#if defined(_WIN32)
+		localtime_s(&tm, &t);
+#else
+		localtime_r(&t, &tm);
+#endif
+		char buf[32];
+		std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
+		std::fprintf(f, "[%s] %s\n", buf, msg.c_str());
+		std::fclose(f);
+	}
+}
 
 struct Map23 : Module {
 	enum ParamId {
@@ -376,6 +397,7 @@ struct Map23 : Module {
 		hasPendingMidi = false;
 		hasPendingOldSlot = false;
 		cancelUndoCapture();
+		map23Log(string::f("[map23] Learn canceled. slot=%d", getSelectedSlotIndex() + 1));
 		setStatus("Learn canceled");
 	}
 
@@ -390,6 +412,7 @@ struct Map23 : Module {
 		resetMidiDetectionState();
 		needsLearnSnapshot = true;
 		hasPendingMidi = false;
+		map23Log(string::f("[map23] Learn started. slot=%d", getSelectedSlotIndex() + 1));
 		setStatus("Listening for target parameter");
 	}
 
@@ -659,6 +682,7 @@ struct Map23 : Module {
 		slot.targetParamName = targetModule->paramQuantities[paramId] ? targetModule->paramQuantities[paramId]->name : string::f("Param %d", paramId + 1);
 
 		learnState = LEARN_MIDI;
+		map23Log(string::f("[map23] Target captured. slot=%d module=%s param=%s", getSelectedSlotIndex() + 1, slot.targetModuleName.c_str(), slot.targetParamName.c_str()));
 		setStatus("Listening for MIDI");
 		updateDisplayTexts();
 	}
@@ -692,18 +716,21 @@ struct Map23 : Module {
 		params[MIDI_NUMBER_PARAM].setValue((float) slot.midiNumber);
 
 		lastMidiValueText = describeMidiValue(type, value);
+		map23Log(string::f("[map23] MIDI captured (pending). slot=%d type=%d channel=%d number=%d value=%d", getSelectedSlotIndex() + 1, (int) type, channel, number, value));
 		setStatus("MIDI captured. Press Confirm mapping to save");
 		updateDisplayTexts();
 	}
 
 	void confirmPendingMapping() {
 		if (!(learnState == LEARN_MIDI && hasPendingMidi)) {
+			map23Log(string::f("[map23] Confirm pressed with no pending mapping. slot=%d learnState=%d", getSelectedSlotIndex() + 1, (int) learnState));
 			setStatus("No pending MIDI mapping to confirm");
 			return;
 		}
 		hasPendingMidi = false;
 		hasPendingOldSlot = false;
 		learnState = LEARN_IDLE;
+		map23Log(string::f("[map23] Mapping confirmed. slot=%d type=%d channel=%d number=%d", getSelectedSlotIndex() + 1, (int) getSelectedSlot().messageType, getSelectedSlot().midiChannel, getSelectedSlot().midiNumber));
 		setStatus("Mapped");
 		updateDisplayTexts();
 		markUndoCommit();
@@ -753,6 +780,7 @@ struct Map23 : Module {
 		const uint8_t channel = msg.getChannel(); // 0-15
 		const uint8_t data1 = msg.getNote();
 		const uint8_t data2 = msg.getValue();
+		map23Log(string::f("[map23] MIDI learn received. status=%02x ch=%d d1=%d d2=%d", status, (int) channel + 1, (int) data1, (int) data2));
 
 		// If a previous MSB CC is pending and this is not its matching LSB, commit fallback CC first.
 		if (pendingLearn) {
