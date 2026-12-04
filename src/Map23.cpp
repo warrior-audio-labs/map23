@@ -1424,12 +1424,6 @@ struct Map23Widget : ModuleWidget {
 			mappedTargetField->setLockedText("Mapped target: " + module->mappedTargetText);
 		if (statusField) {
 			statusField->setLockedText("Mapping status: " + module->statusText);
-		}
-		if (module->statusChangedForUI) {
-			// Safe feedback: move focus to Status param (standard param widget), not text field.
-			if (statusParamWidget && APP && APP->event) {
-				APP->event->setSelectedWidget(statusParamWidget);
-			}
 			module->statusChangedForUI = false;
 		}
 		if (lastMidiValueField)
