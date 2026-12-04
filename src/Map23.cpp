@@ -1399,6 +1399,15 @@ struct Map23Widget : ModuleWidget {
 			for (Widget* w = selected; w && !moduleHasFocus; w = w->parent) {
 				if (w == this) { moduleHasFocus = true; break; }
 			}
+			// Also detect focus when a ParamWidget belongs to this module.
+			if (!moduleHasFocus) {
+				ParamWidget* pw = dynamic_cast<ParamWidget*>(selected);
+				if (pw && pw->module == module) moduleHasFocus = true;
+			}
+			if (!moduleHasFocus) {
+				ParamWidget* pw = dynamic_cast<ParamWidget*>(hovered);
+				if (pw && pw->module == module) moduleHasFocus = true;
+			}
 		}
 		if (moduleHasFocus && APP && APP->window && APP->window->win) {
 			int lState = glfwGetKey(APP->window->win, GLFW_KEY_L);
