@@ -1513,6 +1513,15 @@ struct Map23Widget : ModuleWidget {
 		appendMidiMenu(menu, &module->midiInput);
 
 		menu->addChild(new MenuSeparator);
+		menu->addChild(createMenuItem("Start/cancel learn mapping", "", [=]() {
+			module->startLearn();
+		}));
+		menu->addChild(createMenuItem("Confirm pending mapping", "", [=]() {
+			module->confirmPendingMapping();
+			module->flushUndoCapture();
+		}));
+
+		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuItem("Clear selected slot mapping", "", [=]() {
 			module->clearSelectedSlot();
 			module->flushUndoCapture();
