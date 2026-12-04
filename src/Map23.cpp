@@ -798,8 +798,46 @@ struct Map23Display : LedDisplay {
 	}
 };
 
+struct ReadOnlyTextField : ui::TextField {
+	std::string lockedText;
+
+	void setLockedText(const std::string& s) {
+		if (lockedText == s)
+			return;
+		lockedText = s;
+		setText(s);
+	}
+
+	void step() override {
+		// Keep text in sync and prevent edits.
+		if (text != lockedText)
+			setText(lockedText);
+		TextField::step();
+	}
+
+	void onSelectKey(const SelectKeyEvent& e) override {
+		// Block editing keys; allow navigation keys to bubble.
+		if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
+			if (e.key == GLFW_KEY_BACKSPACE || e.key == GLFW_KEY_DELETE || e.key == GLFW_KEY_ENTER) {
+				e.consume(this);
+				return;
+			}
+			// Allow Tab/Escape/Ctrl shortcuts to be handled by Rack/RackAccess.
+		}
+		TextField::onSelectKey(e);
+	}
+
+	void onSelectText(const SelectTextEvent& e) override {
+		// Ignore text input.
+		e.consume(this);
+	}
+};
+
 
 struct Map23Widget : ModuleWidget {
+	ReadOnlyTextField* mappedTargetField = nullptr;
+	ReadOnlyTextField* statusField = nullptr;
+
 	Map23Widget(Map23* module) {
 		setModule(module);
 		setPanel(createPanel(asset::plugin(pluginInstance, "res/Map23.svg")));
@@ -810,6 +848,17 @@ struct Map23Widget : ModuleWidget {
 		float dy = 9.f;
 
 		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::SLOT_PARAM));
+
+		mappedTargetField = createWidget<ReadOnlyTextField>(mm2px(Vec(22.f, 8.f)));
+		mappedTargetField->box.size = mm2px(Vec(94.f, 8.f));
+		mappedTargetField->setLockedText(module ? module->mappedTargetText : "Empty");
+		addChild(mappedTargetField);
+
+		statusField = createWidget<ReadOnlyTextField>(mm2px(Vec(22.f, 18.f)));
+		statusField->box.size = mm2px(Vec(94.f, 8.f));
+		statusField->setLockedText(module ? module->statusText : "Idle");
+		addChild(statusField);
+
 		y += dy;
 		addParam(createParamCentered<VCVButton>(mm2px(Vec(x, y)), module, Map23::LEARN_MAPPING_PARAM));
 		y += dy;
@@ -828,24 +877,17 @@ struct Map23Widget : ModuleWidget {
 		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MAX_PARAM));
 		y += dy;
 		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::SLEW_PARAM));
+	}
 
-		Map23Display* targetDisplay = createWidget<Map23Display>(mm2px(Vec(22.f, 10.f)));
-		targetDisplay->box.size = mm2px(Vec(94.f, 10.f));
-		targetDisplay->module = module;
-		targetDisplay->label = "Mapped target";
-		if (module) {
-			targetDisplay->text = &module->mappedTargetText;
-		}
-		addChild(targetDisplay);
-
-		Map23Display* statusDisplay = createWidget<Map23Display>(mm2px(Vec(22.f, 22.f)));
-		statusDisplay->box.size = mm2px(Vec(94.f, 10.f));
-		statusDisplay->module = module;
-		statusDisplay->label = "Mapping status";
-		if (module) {
-			statusDisplay->text = &module->statusText;
-		}
-		addChild(statusDisplay);
+	void step() override {
+		ModuleWidget::step();
+		Map23* module = getModule<Map23>();
+		if (!module)
+			return;
+		if (mappedTargetField)
+			mappedTargetField->setLockedText("Mapped target: " + module->mappedTargetText);
+		if (statusField)
+			statusField->setLockedText("Mapping status: " + module->statusText);
 	}
 
 	void appendContextMenu(Menu* menu) override {
