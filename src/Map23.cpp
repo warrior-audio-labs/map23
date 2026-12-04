@@ -1285,27 +1285,15 @@ struct ReadOnlyTextField : ui::TextField {
 	}
 
 	void step() override {
-		// Keep text in sync and prevent edits.
+		// Keep text in sync but don't trap keyboard navigation.
 		if (text != lockedText)
 			setText(lockedText);
 		TextField::step();
 	}
 
-	void onSelectKey(const SelectKeyEvent& e) override {
-		// Block editing keys; allow navigation keys to bubble.
-		if (e.action == GLFW_PRESS || e.action == GLFW_REPEAT) {
-			if (e.key == GLFW_KEY_BACKSPACE || e.key == GLFW_KEY_DELETE || e.key == GLFW_KEY_ENTER) {
-				e.consume(this);
-				return;
-			}
-			// Allow Tab/Escape/Ctrl shortcuts to be handled by Rack/RackAccess.
-		}
-		TextField::onSelectKey(e);
-	}
-
 	void onSelectText(const SelectTextEvent& e) override {
-		// Ignore text input.
-		e.consume(this);
+		// Ignore text input without consuming navigation.
+		(void) e;
 	}
 };
 
@@ -1373,29 +1361,43 @@ struct Map23Widget : ModuleWidget {
 			mappedTargetField->setLockedText("Mapped target: " + module->mappedTargetText);
 		if (statusField) {
 			statusField->setLockedText("Mapping status: " + module->statusText);
-			if (module->statusChangedForUI) {
-				// Move focus to status field so screen readers can announce the change.
-				APP->event->setSelectedWidget(statusField);
-				module->statusChangedForUI = false;
-			}
+			module->statusChangedForUI = false;
 		}
 		if (lastMidiValueField)
 			lastMidiValueField->setLockedText("Last MIDI value: " + module->lastMidiValueText);
 	}
 
-	void onHoverKey(const event::HoverKey& e) override {
+	bool handleLearnShortcut(const event::Base& e, int key, int mods, int action) {
+		(void) e;
 		Map23* module = getModule<Map23>();
-		if (module && e.action == GLFW_PRESS && (e.mods & RACK_MOD_ALT) && (e.key == GLFW_KEY_ENTER || e.key == GLFW_KEY_KP_ENTER)) {
+		if (!module)
+			return false;
+		if (action == GLFW_PRESS && (mods & RACK_MOD_ALT) && (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)) {
 			if (module->learnState == Map23::LEARN_MIDI && module->hasPendingMidi) {
 				module->confirmPendingMapping();
 			}
 			else {
 				module->startLearn();
 			}
+			return true;
+		}
+		return false;
+	}
+
+	void onHoverKey(const event::HoverKey& e) override {
+		if (handleLearnShortcut(e, e.key, e.mods, e.action)) {
 			e.consume(this);
 			return;
 		}
 		ModuleWidget::onHoverKey(e);
+	}
+
+	void onSelectKey(const event::SelectKey& e) override {
+		if (handleLearnShortcut(e, e.key, e.mods, e.action)) {
+			e.consume(this);
+			return;
+		}
+		ModuleWidget::onSelectKey(e);
 	}
 
 	void appendContextMenu(Menu* menu) override {
