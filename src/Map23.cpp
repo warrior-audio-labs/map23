@@ -168,6 +168,9 @@ struct Map23 : Module {
 	std::string mappedTargetText = "Empty";
 	std::string lastMidiValueText = "None";
 
+	static SlotMapping clipboardSlot;
+	static bool clipboardHasData;
+
 	int lastSelectedSlot = -1;
 	dsp::SchmittTrigger learnTrigger;
 	dsp::SchmittTrigger clearTrigger;
@@ -199,6 +202,10 @@ struct Map23 : Module {
 	int runtimeNrpnLsb[16] = {};
 	bool runtimeNrpnMsbSeen[16] = {};
 	bool runtimeNrpnLsbSeen[16] = {};
+	int runtimeNrpnDataMsb[16] = {};
+	int runtimeNrpnDataLsb[16] = {};
+	bool runtimeNrpnDataMsbSeen[16] = {};
+	bool runtimeNrpnDataLsbSeen[16] = {};
 	int runtimeCc14MsbValue[16][32] = {};
 	bool runtimeCc14MsbSeen[16][32] = {};
 
@@ -313,6 +320,24 @@ struct Map23 : Module {
 		lastMidiValueText = "None";
 		setStatus("All mappings cleared");
 		updateDisplayTexts();
+	}
+
+	void copySelectedSlot() {
+		clipboardSlot = getSelectedSlot();
+		clipboardHasData = true;
+		setStatus("Slot copied");
+	}
+
+	void pasteSelectedSlot() {
+		if (!clipboardHasData) {
+			setStatus("No slot copied");
+			return;
+		}
+		SlotMapping& slot = getSelectedSlot();
+		slot = clipboardSlot;
+		syncParamsFromSelectedSlot();
+		updateDisplayTexts();
+		setStatus("Slot pasted");
 	}
 
 	json_t* mappingsToJson() {
@@ -674,10 +699,14 @@ struct Map23 : Module {
 			if (data1 == 99) {
 				runtimeNrpnMsb[channel] = data2;
 				runtimeNrpnMsbSeen[channel] = true;
+				runtimeNrpnDataMsbSeen[channel] = false;
+				runtimeNrpnDataLsbSeen[channel] = false;
 			}
 			else if (data1 == 98) {
 				runtimeNrpnLsb[channel] = data2;
 				runtimeNrpnLsbSeen[channel] = true;
+				runtimeNrpnDataMsbSeen[channel] = false;
+				runtimeNrpnDataLsbSeen[channel] = false;
 			}
 			else if (data1 < 32) {
 				runtimeCc14MsbSeen[channel][data1] = true;
@@ -728,12 +757,18 @@ struct Map23 : Module {
 					int currentNrpn = ((int) runtimeNrpnMsb[channel] << 7) | (int) runtimeNrpnLsb[channel];
 					if (currentNrpn == slot.midiNumber) {
 						if (data1 == 6) {
+							runtimeNrpnDataMsb[channel] = data2;
+							runtimeNrpnDataMsbSeen[channel] = true;
+							runtimeNrpnDataLsbSeen[channel] = false; // wait for possible LSB
 							matched = true;
-							value = ((int) data2 << 7); // MSB data
+							value = ((int) runtimeNrpnDataMsb[channel] << 7) | (runtimeNrpnDataLsbSeen[channel] ? runtimeNrpnDataLsb[channel] : 0);
 						}
 						else if (data1 == 38) {
+							runtimeNrpnDataLsb[channel] = data2;
+							runtimeNrpnDataLsbSeen[channel] = true;
 							matched = true;
-							value = (int) data2; // LSB data (simplified)
+							int msb = runtimeNrpnDataMsbSeen[channel] ? runtimeNrpnDataMsb[channel] : 0;
+							value = ((int) msb << 7) | (int) runtimeNrpnDataLsb[channel];
 						}
 					}
 				}
@@ -942,6 +977,9 @@ struct Map23 : Module {
 	}
 };
 
+Map23::SlotMapping Map23::clipboardSlot;
+bool Map23::clipboardHasData = false;
+
 
 struct Map23Display : LedDisplay {
 	Map23* module = nullptr;
@@ -1080,6 +1118,12 @@ struct Map23Widget : ModuleWidget {
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuItem("Clear selected slot mapping", "", [=]() {
 			module->clearSelectedSlot();
+		}));
+		menu->addChild(createMenuItem("Copy selected slot mapping", "", [=]() {
+			module->copySelectedSlot();
+		}));
+		menu->addChild(createMenuItem("Paste selected slot mapping", "", [=]() {
+			module->pasteSelectedSlot();
 		}));
 		menu->addChild(createMenuItem("Clear all slot mappings", "", [=]() {
 			module->clearAllSlots();
