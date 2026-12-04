@@ -59,6 +59,7 @@ Rack Access tab navigation follows the module’s control order/panel layout. Pu
 - top to bottom, left to right
 - grouped by function
 - primary controls before advanced controls
+- group related controls sensibly next to each other (for example, gate controls together, length controls together). Keep functional groups contiguous in panel layout and tab order
 
 ### 4. Make state visible as params/state
 If something affects behavior, expose it as a visible control/port/menu state when possible:
