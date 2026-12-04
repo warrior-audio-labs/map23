@@ -171,6 +171,11 @@ struct Map23 : Module {
 	static SlotMapping clipboardSlot;
 	static bool clipboardHasData;
 
+	// UI-thread undo support
+	json_t* pendingUndoOld = nullptr;
+	bool pendingUndoCommit = false;
+	std::string pendingUndoName = "change map23 mapping";
+
 	int lastSelectedSlot = -1;
 	dsp::SchmittTrigger learnTrigger;
 	dsp::SchmittTrigger clearTrigger;
@@ -256,17 +261,83 @@ struct Map23 : Module {
 		return slots[getSelectedSlotIndex()];
 	}
 
+	bool isSlotTargetMissing(const SlotMapping& slot) const {
+		if (!slot.hasTarget)
+			return false;
+		if (!APP || !APP->engine)
+			return false;
+		Module* targetModule = APP->engine->getModule(slot.targetModuleId);
+		if (!targetModule)
+			return true;
+		if (slot.targetParamId < 0 || slot.targetParamId >= (int) targetModule->params.size())
+			return true;
+		return false;
+	}
+
 	std::string getMappedTargetText() const {
 		const SlotMapping& slot = getSelectedSlot();
 		if (!slot.hasTarget)
 			return "Empty";
 		if (slot.targetModuleName.empty() || slot.targetParamName.empty())
 			return "Missing target";
-		return slot.targetModuleName + ": " + slot.targetParamName;
+		std::string name = slot.targetModuleName + ": " + slot.targetParamName;
+		if (isSlotTargetMissing(slot))
+			return name + " (missing)";
+		return name;
 	}
 
 	void setStatus(const std::string& text) {
 		statusText = text;
+	}
+
+	void beginUndoCapture(const std::string& name = "change map23 mapping") {
+		if (pendingUndoOld)
+			return; // already capturing
+		pendingUndoOld = toJson();
+		pendingUndoName = name;
+		pendingUndoCommit = false;
+	}
+
+	void markUndoCommit() {
+		if (pendingUndoOld)
+			pendingUndoCommit = true;
+	}
+
+	void cancelUndoCapture() {
+		if (pendingUndoOld) {
+			json_decref(pendingUndoOld);
+			pendingUndoOld = nullptr;
+		}
+		pendingUndoCommit = false;
+	}
+
+	void flushUndoCapture() {
+		if (!pendingUndoOld)
+			return;
+		if (pendingUndoCommit && APP && APP->history) {
+			json_t* newJ = toJson();
+			// Only push if state actually changed.
+			char* oldStr = json_dumps(pendingUndoOld, JSON_SORT_KEYS);
+			char* newStr = json_dumps(newJ, JSON_SORT_KEYS);
+			bool changed = !(oldStr && newStr && std::strcmp(oldStr, newStr) == 0);
+			if (oldStr) free(oldStr);
+			if (newStr) free(newStr);
+			if (changed) {
+				history::ModuleChange* h = new history::ModuleChange;
+				h->moduleId = id;
+				h->name = pendingUndoName;
+				h->oldModuleJ = pendingUndoOld;
+				h->newModuleJ = newJ;
+				APP->history->push(h);
+				pendingUndoOld = nullptr;
+				pendingUndoCommit = false;
+				return;
+			}
+			json_decref(newJ);
+		}
+		json_decref(pendingUndoOld);
+		pendingUndoOld = nullptr;
+		pendingUndoCommit = false;
 	}
 
 	void updateDisplayTexts() {
@@ -302,16 +373,20 @@ struct Map23 : Module {
 		pendingValue2 = -1;
 	}
 
-	void clearSelectedSlot() {
+	bool clearSelectedSlot() {
+		beginUndoCapture("clear map23 slot");
 		SlotMapping& slot = getSelectedSlot();
 		slot = SlotMapping();
 		syncParamsFromSelectedSlot();
 		lastMidiValueText = "None";
 		setStatus("Mapping cleared");
 		updateDisplayTexts();
+		markUndoCommit();
+		return true;
 	}
 
-	void clearAllSlots() {
+	bool clearAllSlots() {
+		beginUndoCapture("clear all map23 slots");
 		for (auto& slot : slots) {
 			slot = SlotMapping();
 		}
@@ -320,6 +395,8 @@ struct Map23 : Module {
 		lastMidiValueText = "None";
 		setStatus("All mappings cleared");
 		updateDisplayTexts();
+		markUndoCommit();
+		return true;
 	}
 
 	void copySelectedSlot() {
@@ -328,16 +405,19 @@ struct Map23 : Module {
 		setStatus("Slot copied");
 	}
 
-	void pasteSelectedSlot() {
+	bool pasteSelectedSlot() {
 		if (!clipboardHasData) {
 			setStatus("No slot copied");
-			return;
+			return false;
 		}
+		beginUndoCapture("paste map23 slot");
 		SlotMapping& slot = getSelectedSlot();
 		slot = clipboardSlot;
 		syncParamsFromSelectedSlot();
 		updateDisplayTexts();
 		setStatus("Slot pasted");
+		markUndoCommit();
+		return true;
 	}
 
 	json_t* mappingsToJson() {
@@ -436,21 +516,27 @@ struct Map23 : Module {
 		setStatus(rc == 0 ? "Export completed" : "Export failed");
 	}
 
-	void importMappingsDialog() {
+	bool importMappingsDialog() {
 		char* path = osdialog_file(OSDIALOG_OPEN, NULL, NULL, NULL);
 		if (!path)
-			return;
+			return false;
 		json_error_t error;
 		json_t* rootJ = json_load_file(path, 0, &error);
 		std::free(path);
 		if (!rootJ) {
 			setStatus("Import failed");
-			return;
+			return false;
 		}
+		beginUndoCapture("import map23 mappings");
 		bool ok = mappingsFromJson(rootJ);
 		json_decref(rootJ);
-		if (!ok)
+		if (!ok) {
+			cancelUndoCapture();
 			setStatus("Import failed");
+			return false;
+		}
+		markUndoCommit();
+		return true;
 	}
 
 	void syncParamsFromSelectedSlot() {
@@ -520,6 +606,7 @@ struct Map23 : Module {
 	}
 
 	void applyMidiToSelectedSlot(MessageType type, int channel, int number, int value, int value2 = -1) {
+		beginUndoCapture("map MIDI to slot");
 		SlotMapping& slot = getSelectedSlot();
 		slot.messageType = type;
 		slot.midiChannel = channel;
@@ -537,6 +624,7 @@ struct Map23 : Module {
 		learnState = LEARN_IDLE;
 		setStatus("Mapped");
 		updateDisplayTexts();
+		markUndoCommit();
 	}
 
 	std::string describeMidiValue(MessageType type, int value) const {
@@ -881,6 +969,23 @@ struct Map23 : Module {
 		}
 
 		applyMappedValues(args.sampleTime);
+
+		// Update last MIDI value display for selected slot.
+		const SlotMapping& selected = getSelectedSlot();
+		if (selected.lastMidiValue >= 0) {
+			lastMidiValueText = describeMidiValue(selected.messageType, selected.lastMidiValue);
+		}
+		else if (learnState == LEARN_IDLE) {
+			lastMidiValueText = "None";
+		}
+
+		// Missing target feedback for selected slot (do not override active learn states).
+		if (learnState == LEARN_IDLE) {
+			if (selected.hasTarget && isSlotTargetMissing(selected)) {
+				statusText = "Missing target";
+			}
+		}
+
 		updateDisplayTexts();
 	}
 
@@ -1053,40 +1158,54 @@ struct ReadOnlyTextField : ui::TextField {
 struct Map23Widget : ModuleWidget {
 	ReadOnlyTextField* mappedTargetField = nullptr;
 	ReadOnlyTextField* statusField = nullptr;
+	ReadOnlyTextField* lastMidiValueField = nullptr;
 
 	Map23Widget(Map23* module) {
 		setModule(module);
 		setPanel(createPanel(asset::plugin(pluginInstance, "res/Map23.svg")));
 
 		// Controls in logical top-to-bottom order for RackAccess.
+		// Grouped sensibly: slot/navigation, target/status, learn/clear actions, mapping settings, range settings.
 		float x = 10.f;
-		float y = 30.f;
-		float dy = 9.f;
+		float y = 28.f;
+		float dy = 8.5f;
 
+		// Slot navigation group
 		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::SLOT_PARAM));
 
+		// Status feedback group (tabbable read-only text fields)
 		mappedTargetField = createWidget<ReadOnlyTextField>(mm2px(Vec(22.f, 8.f)));
 		mappedTargetField->box.size = mm2px(Vec(94.f, 8.f));
-		mappedTargetField->setLockedText(module ? module->mappedTargetText : "Empty");
+		mappedTargetField->setLockedText(module ? ("Mapped target: " + module->mappedTargetText) : "Mapped target: Empty");
 		addChild(mappedTargetField);
 
-		statusField = createWidget<ReadOnlyTextField>(mm2px(Vec(22.f, 18.f)));
+		statusField = createWidget<ReadOnlyTextField>(mm2px(Vec(22.f, 17.f)));
 		statusField->box.size = mm2px(Vec(94.f, 8.f));
-		statusField->setLockedText(module ? module->statusText : "Idle");
+		statusField->setLockedText(module ? ("Mapping status: " + module->statusText) : "Mapping status: Idle");
 		addChild(statusField);
 
+		lastMidiValueField = createWidget<ReadOnlyTextField>(mm2px(Vec(22.f, 26.f)));
+		lastMidiValueField->box.size = mm2px(Vec(94.f, 8.f));
+		lastMidiValueField->setLockedText(module ? ("Last MIDI value: " + module->lastMidiValueText) : "Last MIDI value: None");
+		addChild(lastMidiValueField);
+
+		// Learn/clear action group
 		y += dy;
 		addParam(createParamCentered<VCVButton>(mm2px(Vec(x, y)), module, Map23::LEARN_MAPPING_PARAM));
 		y += dy;
 		addParam(createParamCentered<VCVButton>(mm2px(Vec(x, y)), module, Map23::CLEAR_SLOT_MAPPING_PARAM));
 		y += dy;
 		addParam(createParamCentered<CKSS>(mm2px(Vec(x, y)), module, Map23::SLOT_ENABLED_PARAM));
+
+		// MIDI mapping settings group
 		y += dy;
 		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MESSAGE_TYPE_PARAM));
 		y += dy;
 		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MIDI_CHANNEL_PARAM));
 		y += dy;
 		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MIDI_NUMBER_PARAM));
+
+		// Output range/smoothing group
 		y += dy;
 		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MIN_PARAM));
 		y += dy;
@@ -1100,10 +1219,13 @@ struct Map23Widget : ModuleWidget {
 		Map23* module = getModule<Map23>();
 		if (!module)
 			return;
+		module->flushUndoCapture();
 		if (mappedTargetField)
 			mappedTargetField->setLockedText("Mapped target: " + module->mappedTargetText);
 		if (statusField)
 			statusField->setLockedText("Mapping status: " + module->statusText);
+		if (lastMidiValueField)
+			lastMidiValueField->setLockedText("Last MIDI value: " + module->lastMidiValueText);
 	}
 
 	void appendContextMenu(Menu* menu) override {
@@ -1118,15 +1240,18 @@ struct Map23Widget : ModuleWidget {
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuItem("Clear selected slot mapping", "", [=]() {
 			module->clearSelectedSlot();
+			module->flushUndoCapture();
 		}));
 		menu->addChild(createMenuItem("Copy selected slot mapping", "", [=]() {
 			module->copySelectedSlot();
 		}));
 		menu->addChild(createMenuItem("Paste selected slot mapping", "", [=]() {
 			module->pasteSelectedSlot();
+			module->flushUndoCapture();
 		}));
 		menu->addChild(createMenuItem("Clear all slot mappings", "", [=]() {
 			module->clearAllSlots();
+			module->flushUndoCapture();
 		}));
 
 		menu->addChild(new MenuSeparator);
@@ -1135,6 +1260,7 @@ struct Map23Widget : ModuleWidget {
 		}));
 		menu->addChild(createMenuItem("Import mappings (JSON)...", "", [=]() {
 			module->importMappingsDialog();
+			module->flushUndoCapture();
 		}));
 	}
 };
