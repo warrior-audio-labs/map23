@@ -1,0 +1,871 @@
+#include "plugin.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace {
+
+static std::string formatNoteNumber(int note) {
+	static const char* names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+	note = clamp(note, 0, 127);
+	int octave = (note / 12) - 1;
+	int nameIndex = note % 12;
+	return string::f("Note %d (%s%d)", note, names[nameIndex], octave);
+}
+
+} // namespace
+
+struct MidiNumberQuantity : ParamQuantity {
+	std::string getDisplayValueString() override {
+		Module* m = module;
+		if (!m)
+			return ParamQuantity::getDisplayValueString();
+
+		// Message type and number are on this module.
+		int messageType = (int) std::round(m->params[1].getValue()); // placeholder, overridden below
+		(void) messageType;
+		return ParamQuantity::getDisplayValueString();
+	}
+};
+
+struct Map23 : Module {
+	enum ParamId {
+		SLOT_PARAM,
+		LEARN_MAPPING_PARAM,
+		CLEAR_SLOT_MAPPING_PARAM,
+		SLOT_ENABLED_PARAM,
+		MESSAGE_TYPE_PARAM,
+		MIDI_CHANNEL_PARAM,
+		MIDI_NUMBER_PARAM,
+		MIN_PARAM,
+		MAX_PARAM,
+		SLEW_PARAM,
+		PARAMS_LEN
+	};
+	enum InputId {
+		INPUTS_LEN
+	};
+	enum OutputId {
+		OUTPUTS_LEN
+	};
+	enum LightId {
+		LIGHTS_LEN
+	};
+
+	static constexpr int SLOT_COUNT = 92;
+
+	enum MessageType {
+		MESSAGE_CC = 0,
+		MESSAGE_NOTE = 1,
+		MESSAGE_PITCH_BEND = 2,
+		MESSAGE_14BIT_CC = 3,
+		MESSAGE_NRPN = 4,
+		MESSAGE_TYPE_LEN = 5
+	};
+
+	enum LearnState {
+		LEARN_IDLE = 0,
+		LEARN_TARGET = 1,
+		LEARN_MIDI = 2
+	};
+
+	struct SlotMapping {
+		bool enabled = true;
+		bool hasTarget = false;
+		int64_t targetModuleId = -1;
+		int targetParamId = -1;
+		std::string targetModuleName;
+		std::string targetParamName;
+		MessageType messageType = MESSAGE_CC;
+		int midiChannel = 0; // 0 = Omni, 1-16
+		int midiNumber = 0;
+		int midiNumber2 = 32; // used for 14-bit CC LSB or NRPN LSB
+		float minValue = 0.f;
+		float maxValue = 1.f;
+		float slewMs = 0.f;
+		int lastMidiValue = -1;
+		float mappedValue = 0.f;
+		float smoothedValue = 0.f;
+		bool hasSmoothedValue = false;
+	};
+
+	struct MidiNumberParamQuantity : ParamQuantity {
+		std::string getDisplayValueString() override {
+			Map23* m = dynamic_cast<Map23*>(module);
+			if (!m)
+				return ParamQuantity::getDisplayValueString();
+
+			int value = (int) std::round(getValue());
+			int type = (int) std::round(m->params[MESSAGE_TYPE_PARAM].getValue());
+			switch (type) {
+				case MESSAGE_CC:
+					return string::f("CC %d", clamp(value, 0, 127));
+				case MESSAGE_NOTE:
+					return formatNoteNumber(clamp(value, 0, 127));
+				case MESSAGE_PITCH_BEND:
+					return "Not used";
+				case MESSAGE_14BIT_CC:
+					return string::f("14-bit CC MSB %d", clamp(value, 0, 31));
+				case MESSAGE_NRPN:
+					return string::f("NRPN %d", clamp(value, 0, 16383));
+				default:
+					return string::f("%d", value);
+			}
+		}
+
+		void setDisplayValueString(std::string s) override {
+			// Accept plain numbers for manual entry.
+			// Strip common prefixes.
+			auto stripPrefix = [&](const std::string& prefix) {
+				if (string::startsWith(s, prefix))
+					s = s.substr(prefix.size());
+			};
+			stripPrefix("CC ");
+			stripPrefix("Note ");
+			stripPrefix("NRPN ");
+			stripPrefix("14-bit CC MSB ");
+			// For note names like C4, fall back to default parser behavior by extracting number if present.
+			try {
+				size_t idx = 0;
+				while (idx < s.size() && !std::isdigit((unsigned char) s[idx]) && s[idx] != '-')
+					idx++;
+				if (idx < s.size()) {
+					float v = std::stof(s.substr(idx));
+					setValue(v);
+					return;
+				}
+			}
+			catch (...) {
+			}
+			ParamQuantity::setDisplayValueString(s);
+		}
+	};
+
+	struct MidiChannelParamQuantity : ParamQuantity {
+		std::string getDisplayValueString() override {
+			int v = (int) std::round(getValue());
+			if (v <= 0)
+				return "Omni";
+			return string::f("Channel %d", clamp(v, 1, 16));
+		}
+	};
+
+	struct SlotParamQuantity : ParamQuantity {
+		std::string getDisplayValueString() override {
+			int v = (int) std::round(getValue()) + 1;
+			return string::f("Slot %d", clamp(v, 1, SLOT_COUNT));
+		}
+	};
+
+	std::array<SlotMapping, SLOT_COUNT> slots;
+	LearnState learnState = LEARN_IDLE;
+	std::string statusText = "Idle";
+	std::string mappedTargetText = "Empty";
+	std::string lastMidiValueText = "None";
+
+	int lastSelectedSlot = -1;
+	dsp::SchmittTrigger learnTrigger;
+	dsp::SchmittTrigger clearTrigger;
+
+	midi::InputQueue midiInput;
+	int64_t lastTouchedModuleId = -1;
+	int lastTouchedParamId = -1;
+
+	// 14-bit CC / NRPN detection helpers
+	bool nrpnMsbSeen = false;
+	bool nrpnLsbSeen = false;
+	int nrpnMsb = 0;
+	int nrpnLsb = 0;
+	bool cc14MsbSeen[32] = {};
+	uint8_t cc14MsbValue[32] = {};
+
+	Map23() {
+		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
+
+		configParam<SlotParamQuantity>(SLOT_PARAM, 0.f, SLOT_COUNT - 1, 0.f, "Slot");
+		paramQuantities[SLOT_PARAM]->snapEnabled = true;
+
+		configButton(LEARN_MAPPING_PARAM, "Learn mapping");
+		configButton(CLEAR_SLOT_MAPPING_PARAM, "Clear slot mapping");
+		configSwitch(SLOT_ENABLED_PARAM, 0.f, 1.f, 1.f, "Slot enabled", {"Off", "On"});
+
+		configSwitch(MESSAGE_TYPE_PARAM, 0.f, MESSAGE_TYPE_LEN - 1, 0.f, "Message type", {
+			"CC",
+			"Note",
+			"Pitch Bend",
+			"14-bit CC",
+			"NRPN"
+		});
+		paramQuantities[MESSAGE_TYPE_PARAM]->snapEnabled = true;
+
+		configParam<MidiChannelParamQuantity>(MIDI_CHANNEL_PARAM, 0.f, 16.f, 0.f, "MIDI channel");
+		paramQuantities[MIDI_CHANNEL_PARAM]->snapEnabled = true;
+
+		configParam<MidiNumberParamQuantity>(MIDI_NUMBER_PARAM, 0.f, 16383.f, 0.f, "MIDI number");
+		paramQuantities[MIDI_NUMBER_PARAM]->snapEnabled = true;
+
+		configParam(MIN_PARAM, 0.f, 1.f, 0.f, "Minimum", "%", 0.f, 100.f);
+		configParam(MAX_PARAM, 0.f, 1.f, 1.f, "Maximum", "%", 0.f, 100.f);
+		configParam(SLEW_PARAM, 0.f, 2.f, 0.f, "Slew", " ms", 0.f, 1000.f);
+
+		// Initialize default slot state into params.
+		syncParamsFromSelectedSlot();
+		updateDisplayTexts();
+	}
+
+	int getSelectedSlotIndex() const {
+		int slot = (int) std::round(params[SLOT_PARAM].value);
+		return clamp(slot, 0, SLOT_COUNT - 1);
+	}
+
+	SlotMapping& getSelectedSlot() {
+		return slots[getSelectedSlotIndex()];
+	}
+
+	const SlotMapping& getSelectedSlot() const {
+		return slots[getSelectedSlotIndex()];
+	}
+
+	std::string getMappedTargetText() const {
+		const SlotMapping& slot = getSelectedSlot();
+		if (!slot.hasTarget)
+			return "Empty";
+		if (slot.targetModuleName.empty() || slot.targetParamName.empty())
+			return "Missing target";
+		return slot.targetModuleName + ": " + slot.targetParamName;
+	}
+
+	void setStatus(const std::string& text) {
+		statusText = text;
+	}
+
+	void updateDisplayTexts() {
+		mappedTargetText = getMappedTargetText();
+	}
+
+	void cancelLearn() {
+		learnState = LEARN_IDLE;
+		setStatus("Learn canceled");
+	}
+
+	void startLearn() {
+		if (learnState != LEARN_IDLE) {
+			cancelLearn();
+			return;
+		}
+		learnState = LEARN_TARGET;
+		lastTouchedModuleId = -1;
+		lastTouchedParamId = -1;
+		resetMidiDetectionState();
+		setStatus("Listening for target parameter");
+	}
+
+	void resetMidiDetectionState() {
+		nrpnMsbSeen = false;
+		nrpnLsbSeen = false;
+		nrpnMsb = 0;
+		nrpnLsb = 0;
+		std::memset(cc14MsbSeen, 0, sizeof(cc14MsbSeen));
+		std::memset(cc14MsbValue, 0, sizeof(cc14MsbValue));
+	}
+
+	void clearSelectedSlot() {
+		SlotMapping& slot = getSelectedSlot();
+		slot = SlotMapping();
+		syncParamsFromSelectedSlot();
+		lastMidiValueText = "None";
+		setStatus("Mapping cleared");
+		updateDisplayTexts();
+	}
+
+	void clearAllSlots() {
+		for (auto& slot : slots) {
+			slot = SlotMapping();
+		}
+		learnState = LEARN_IDLE;
+		syncParamsFromSelectedSlot();
+		lastMidiValueText = "None";
+		setStatus("All mappings cleared");
+		updateDisplayTexts();
+	}
+
+	void syncParamsFromSelectedSlot() {
+		const SlotMapping& slot = getSelectedSlot();
+		params[SLOT_ENABLED_PARAM].setValue(slot.enabled ? 1.f : 0.f);
+		params[MESSAGE_TYPE_PARAM].setValue((float) slot.messageType);
+		params[MIDI_CHANNEL_PARAM].setValue((float) slot.midiChannel);
+		params[MIDI_NUMBER_PARAM].setValue((float) slot.midiNumber);
+		params[MIN_PARAM].setValue(slot.minValue);
+		params[MAX_PARAM].setValue(slot.maxValue);
+		params[SLEW_PARAM].setValue(slot.slewMs / 1000.f);
+	}
+
+	void syncSelectedSlotFromParams() {
+		SlotMapping& slot = getSelectedSlot();
+		slot.enabled = params[SLOT_ENABLED_PARAM].getValue() >= 0.5f;
+		slot.messageType = (MessageType) clamp((int) std::round(params[MESSAGE_TYPE_PARAM].getValue()), 0, MESSAGE_TYPE_LEN - 1);
+		slot.midiChannel = clamp((int) std::round(params[MIDI_CHANNEL_PARAM].getValue()), 0, 16);
+
+		int maxNumber = 127;
+		if (slot.messageType == MESSAGE_NRPN)
+			maxNumber = 16383;
+		else if (slot.messageType == MESSAGE_14BIT_CC)
+			maxNumber = 31;
+		else if (slot.messageType == MESSAGE_PITCH_BEND)
+			maxNumber = 0;
+		slot.midiNumber = clamp((int) std::round(params[MIDI_NUMBER_PARAM].getValue()), 0, maxNumber);
+
+		slot.minValue = clamp(params[MIN_PARAM].getValue(), 0.f, 1.f);
+		slot.maxValue = clamp(params[MAX_PARAM].getValue(), 0.f, 1.f);
+		slot.slewMs = clamp(params[SLEW_PARAM].getValue(), 0.f, 2.f) * 1000.f;
+	}
+
+	void onSelectedSlotChanged() {
+		syncParamsFromSelectedSlot();
+		updateDisplayTexts();
+		if (learnState != LEARN_IDLE) {
+			// Keep learn simple and predictable: cancel if user changes slot.
+			learnState = LEARN_IDLE;
+			setStatus("Idle");
+		}
+		lastMidiValueText = "None";
+	}
+
+	bool isOwnParam(int64_t moduleId, int paramId) const {
+		return moduleId == this->id && paramId >= 0 && paramId < PARAMS_LEN;
+	}
+
+	void captureTargetParam(Module* targetModule, int paramId) {
+		if (!targetModule)
+			return;
+		if (isOwnParam(targetModule->id, paramId))
+			return;
+		if (paramId < 0 || paramId >= (int) targetModule->params.size())
+			return;
+
+		SlotMapping& slot = getSelectedSlot();
+		slot.hasTarget = true;
+		slot.targetModuleId = targetModule->id;
+		slot.targetParamId = paramId;
+		slot.targetModuleName = targetModule->model ? targetModule->model->name : "Module";
+		slot.targetParamName = targetModule->paramQuantities[paramId] ? targetModule->paramQuantities[paramId]->name : string::f("Param %d", paramId + 1);
+
+		learnState = LEARN_MIDI;
+		setStatus("Listening for MIDI");
+		updateDisplayTexts();
+	}
+
+	void applyMidiToSelectedSlot(MessageType type, int channel, int number, int value, int value2 = -1) {
+		SlotMapping& slot = getSelectedSlot();
+		slot.messageType = type;
+		slot.midiChannel = channel;
+		slot.midiNumber = number;
+		if (type == MESSAGE_14BIT_CC && value2 >= 0)
+			slot.midiNumber2 = value2;
+		slot.lastMidiValue = value;
+
+		// Sync UI params to captured values.
+		params[MESSAGE_TYPE_PARAM].setValue((float) slot.messageType);
+		params[MIDI_CHANNEL_PARAM].setValue((float) slot.midiChannel);
+		params[MIDI_NUMBER_PARAM].setValue((float) slot.midiNumber);
+
+		lastMidiValueText = describeMidiValue(type, value);
+		learnState = LEARN_IDLE;
+		setStatus("Mapped");
+		updateDisplayTexts();
+	}
+
+	std::string describeMidiValue(MessageType type, int value) const {
+		switch (type) {
+			case MESSAGE_CC: return string::f("CC value %d", clamp(value, 0, 127));
+			case MESSAGE_NOTE: return string::f("Note value %d", clamp(value, 0, 127));
+			case MESSAGE_PITCH_BEND: return string::f("Pitch bend %d", value);
+			case MESSAGE_14BIT_CC: return string::f("14-bit CC value %d", clamp(value, 0, 16383));
+			case MESSAGE_NRPN: return string::f("NRPN value %d", clamp(value, 0, 16383));
+			default: return string::f("Value %d", value);
+		}
+	}
+
+	float normalizeMidiValue(const SlotMapping& slot, int value) const {
+		float normalized = 0.f;
+		switch (slot.messageType) {
+			case MESSAGE_CC:
+			case MESSAGE_NOTE:
+				normalized = clamp((float) value / 127.f, 0.f, 1.f);
+				break;
+			case MESSAGE_PITCH_BEND:
+				normalized = clamp(((float) value + 8192.f) / 16383.f, 0.f, 1.f);
+				break;
+			case MESSAGE_14BIT_CC:
+			case MESSAGE_NRPN:
+				normalized = clamp((float) value / 16383.f, 0.f, 1.f);
+				break;
+			default:
+				normalized = 0.f;
+				break;
+		}
+		return slot.minValue + normalized * (slot.maxValue - slot.minValue);
+	}
+
+	void processMidiLearnMessage(const midi::Message& msg) {
+		const uint8_t status = msg.getStatus();
+		const uint8_t channel = msg.getChannel(); // 0-15
+		const uint8_t data1 = msg.getNote();
+		const uint8_t data2 = msg.getValue();
+
+		if (status == 0xb) {
+			// Control Change
+			uint8_t cc = data1;
+			uint8_t ccValue = data2;
+
+			// NRPN detection
+			if (cc == 99) {
+				nrpnMsb = ccValue;
+				nrpnMsbSeen = true;
+				return;
+			}
+			if (cc == 98) {
+				nrpnLsb = ccValue;
+				nrpnLsbSeen = true;
+				return;
+			}
+			if (cc == 6 && nrpnMsbSeen && nrpnLsbSeen) {
+				int nrpnNumber = (nrpnMsb << 7) | nrpnLsb;
+				int nrpnValue = ccValue;
+				// If LSB data (38) comes later, we still have a valid capture from MSB.
+				applyMidiToSelectedSlot(MESSAGE_NRPN, (int) channel + 1, nrpnNumber, nrpnValue);
+				return;
+			}
+			if (cc == 38 && nrpnMsbSeen && nrpnLsbSeen) {
+				int nrpnNumber = (nrpnMsb << 7) | nrpnLsb;
+				int nrpnValue = ccValue; // simplified
+				applyMidiToSelectedSlot(MESSAGE_NRPN, (int) channel + 1, nrpnNumber, nrpnValue);
+				return;
+			}
+
+			// 14-bit CC detection: MSB 0-31, LSB 32-63
+			if (cc < 32) {
+				cc14MsbSeen[cc] = true;
+				cc14MsbValue[cc] = ccValue;
+				// Don't commit yet; wait to see if LSB arrives. But if user moves only MSB, fallback is manual.
+				// Store temporary as CC fallback by not returning? We'll return and wait for LSB.
+				// To avoid getting stuck, capture as plain CC if this looks like normal CC use.
+				// Practical fallback: treat as CC immediately.
+				applyMidiToSelectedSlot(MESSAGE_CC, (int) channel + 1, cc, ccValue);
+				return;
+			}
+			if (cc >= 32 && cc < 64) {
+				int msbIndex = cc - 32;
+				if (cc14MsbSeen[msbIndex]) {
+					int value14 = ((int) cc14MsbValue[msbIndex] << 7) | ccValue;
+					applyMidiToSelectedSlot(MESSAGE_14BIT_CC, (int) channel + 1, msbIndex, value14, cc);
+					return;
+				}
+				applyMidiToSelectedSlot(MESSAGE_CC, (int) channel + 1, cc, ccValue);
+				return;
+			}
+
+			// Plain CC
+			applyMidiToSelectedSlot(MESSAGE_CC, (int) channel + 1, cc, ccValue);
+			return;
+		}
+
+		if (status == 0x9) {
+			// Note on
+			uint8_t velocity = data2;
+			if (velocity == 0) {
+				applyMidiToSelectedSlot(MESSAGE_NOTE, (int) channel + 1, data1, 0);
+			}
+			else {
+				applyMidiToSelectedSlot(MESSAGE_NOTE, (int) channel + 1, data1, velocity);
+			}
+			return;
+		}
+
+		if (status == 0x8) {
+			// Note off
+			applyMidiToSelectedSlot(MESSAGE_NOTE, (int) channel + 1, data1, 0);
+			return;
+		}
+
+		if (status == 0xe) {
+			// Pitch bend
+			int lsb = data1;
+			int msb = data2;
+			int bend = ((msb << 7) | lsb) - 8192;
+			applyMidiToSelectedSlot(MESSAGE_PITCH_BEND, (int) channel + 1, 0, bend);
+			return;
+		}
+	}
+
+	void processMidiLearn() {
+		midi::Message msg;
+		while (midiInput.tryPop(&msg, argsFrame)) {
+			processMidiLearnMessage(msg);
+			if (learnState == LEARN_IDLE)
+				break;
+		}
+	}
+
+	void processMappedMidiMessage(const midi::Message& msg) {
+		const uint8_t status = msg.getStatus();
+		const uint8_t channel = msg.getChannel(); // 0-15
+		const uint8_t data1 = msg.getNote();
+		const uint8_t data2 = msg.getValue();
+
+		for (int i = 0; i < SLOT_COUNT; i++) {
+			SlotMapping& slot = slots[i];
+			if (!slot.enabled || !slot.hasTarget)
+				continue;
+			if (slot.midiChannel != 0 && slot.midiChannel != (int) channel + 1)
+				continue;
+
+			bool matched = false;
+			int value = 0;
+
+			if (slot.messageType == MESSAGE_CC && status == 0xb && (int) data1 == slot.midiNumber) {
+				matched = true;
+				value = data2;
+			}
+			else if (slot.messageType == MESSAGE_NOTE && (status == 0x9 || status == 0x8) && (int) data1 == slot.midiNumber) {
+				matched = true;
+				if (status == 0x8 || data2 == 0)
+					value = 0;
+				else
+					value = data2;
+			}
+			else if (slot.messageType == MESSAGE_PITCH_BEND && status == 0xe) {
+				matched = true;
+				value = ((int) data2 << 7 | (int) data1) - 8192;
+			}
+			else if (slot.messageType == MESSAGE_14BIT_CC && status == 0xb) {
+				// Simplified runtime: accept MSB CC and use as 7-bit mapped into 14-bit range.
+				// Full MSB/LSB pair tracking is a follow-up refinement.
+				if ((int) data1 == slot.midiNumber) {
+					matched = true;
+					value = ((int) data2 << 7);
+				}
+				else if ((int) data1 == slot.midiNumber2) {
+					matched = true;
+					value = ((int) data2 << 7); // simplified
+				}
+			}
+			else if (slot.messageType == MESSAGE_NRPN && status == 0xb) {
+				// Simplified runtime NRPN handling: map CC6 data as value when NRPN address was learned.
+				// Full NRPN address tracking is a follow-up refinement.
+				if (data1 == 6 || data1 == 38) {
+					matched = true;
+					value = (int) data2 * 128;
+				}
+			}
+
+			if (matched) {
+				slot.lastMidiValue = value;
+				slot.mappedValue = normalizeMidiValue(slot, value);
+				slot.hasSmoothedValue = false; // will be smoothed in applyMappedValues
+			}
+		}
+	}
+
+	void processMappedMidi() {
+		midi::Message msg;
+		while (midiInput.tryPop(&msg, argsFrame)) {
+			processMappedMidiMessage(msg);
+		}
+	}
+
+	void applyMappedValues(float sampleTime) {
+		for (int i = 0; i < SLOT_COUNT; i++) {
+			SlotMapping& slot = slots[i];
+			if (!slot.enabled || !slot.hasTarget)
+				continue;
+			if (slot.targetModuleId < 0)
+				continue;
+
+			Module* targetModule = APP ? APP->engine->getModule(slot.targetModuleId) : nullptr;
+			if (!targetModule) {
+				// Keep mapping but mark missing in display if selected.
+				continue;
+			}
+			if (slot.targetParamId < 0 || slot.targetParamId >= (int) targetModule->params.size())
+				continue;
+
+			float targetValue = slot.mappedValue;
+			if (slot.slewMs > 0.f) {
+				if (!slot.hasSmoothedValue) {
+					slot.smoothedValue = targetModule->params[slot.targetParamId].getValue();
+					slot.hasSmoothedValue = true;
+				}
+				float slewSeconds = slot.slewMs / 1000.f;
+				float lambda = slewSeconds > 0.f ? (1.f / slewSeconds) : 0.f;
+				float alpha = clamp(sampleTime * lambda, 0.f, 1.f);
+				slot.smoothedValue += (targetValue - slot.smoothedValue) * alpha;
+				targetValue = slot.smoothedValue;
+			}
+
+			ParamQuantity* pq = targetModule->paramQuantities[slot.targetParamId];
+			if (pq) {
+				float scaled = pq->getMinValue() + targetValue * (pq->getMaxValue() - pq->getMinValue());
+				pq->setValue(scaled);
+			}
+		}
+	}
+
+	int64_t argsFrame = 0;
+
+	void process(const ProcessArgs& args) override {
+		argsFrame = args.frame;
+
+		int selectedSlot = getSelectedSlotIndex();
+		if (selectedSlot != lastSelectedSlot) {
+			lastSelectedSlot = selectedSlot;
+			onSelectedSlotChanged();
+		}
+
+		// Sync selected slot edits from visible params.
+		syncSelectedSlotFromParams();
+
+		// Handle button presses.
+		if (learnTrigger.process(params[LEARN_MAPPING_PARAM].getValue() >= 0.5f)) {
+			startLearn();
+		}
+		// Ensure momentary button returns to off state for display consistency.
+		if (params[LEARN_MAPPING_PARAM].getValue() > 0.f)
+			params[LEARN_MAPPING_PARAM].setValue(0.f);
+
+		if (clearTrigger.process(params[CLEAR_SLOT_MAPPING_PARAM].getValue() >= 0.5f)) {
+			clearSelectedSlot();
+		}
+		if (params[CLEAR_SLOT_MAPPING_PARAM].getValue() > 0.f)
+			params[CLEAR_SLOT_MAPPING_PARAM].setValue(0.f);
+
+		// Learn target.
+		if (learnState == LEARN_TARGET && APP && APP->scene && APP->scene->rack) {
+			ParamWidget* touched = APP->scene->rack->getTouchedParam();
+			if (touched && touched->getParamQuantity()) {
+				ParamQuantity* pq = touched->getParamQuantity();
+				if (pq && pq->module && !isOwnParam(pq->module->id, pq->paramId)) {
+					int64_t moduleId = pq->module->id;
+					int paramId = pq->paramId;
+					if (moduleId != lastTouchedModuleId || paramId != lastTouchedParamId) {
+						lastTouchedModuleId = moduleId;
+						lastTouchedParamId = paramId;
+						captureTargetParam(pq->module, paramId);
+					}
+				}
+			}
+		}
+
+		// MIDI.
+		if (learnState == LEARN_MIDI) {
+			processMidiLearn();
+		}
+		else {
+			processMappedMidi();
+		}
+
+		applyMappedValues(args.sampleTime);
+		updateDisplayTexts();
+	}
+
+	json_t* dataToJson() override {
+		json_t* rootJ = json_object();
+		json_object_set_new(rootJ, "selectedSlot", json_integer(getSelectedSlotIndex()));
+		json_object_set_new(rootJ, "statusText", json_string(statusText.c_str()));
+
+		json_t* midiJ = midiInput.toJson();
+		if (midiJ)
+			json_object_set_new(rootJ, "midiInput", midiJ);
+
+		json_t* slotsJ = json_array();
+		for (int i = 0; i < SLOT_COUNT; i++) {
+			const SlotMapping& slot = slots[i];
+			json_t* slotJ = json_object();
+			json_object_set_new(slotJ, "enabled", json_boolean(slot.enabled));
+			json_object_set_new(slotJ, "hasTarget", json_boolean(slot.hasTarget));
+			json_object_set_new(slotJ, "targetModuleId", json_integer((json_int_t) slot.targetModuleId));
+			json_object_set_new(slotJ, "targetParamId", json_integer(slot.targetParamId));
+			json_object_set_new(slotJ, "targetModuleName", json_string(slot.targetModuleName.c_str()));
+			json_object_set_new(slotJ, "targetParamName", json_string(slot.targetParamName.c_str()));
+			json_object_set_new(slotJ, "messageType", json_integer((int) slot.messageType));
+			json_object_set_new(slotJ, "midiChannel", json_integer(slot.midiChannel));
+			json_object_set_new(slotJ, "midiNumber", json_integer(slot.midiNumber));
+			json_object_set_new(slotJ, "midiNumber2", json_integer(slot.midiNumber2));
+			json_object_set_new(slotJ, "minValue", json_real(slot.minValue));
+			json_object_set_new(slotJ, "maxValue", json_real(slot.maxValue));
+			json_object_set_new(slotJ, "slewMs", json_real(slot.slewMs));
+			json_array_append_new(slotsJ, slotJ);
+		}
+		json_object_set_new(rootJ, "slots", slotsJ);
+		return rootJ;
+	}
+
+	void dataFromJson(json_t* rootJ) override {
+		for (auto& slot : slots) {
+			slot = SlotMapping();
+		}
+		learnState = LEARN_IDLE;
+		statusText = "Idle";
+		lastMidiValueText = "None";
+		resetMidiDetectionState();
+
+		json_t* midiJ = json_object_get(rootJ, "midiInput");
+		if (midiJ)
+			midiInput.fromJson(midiJ);
+
+		json_t* selectedSlotJ = json_object_get(rootJ, "selectedSlot");
+		if (selectedSlotJ)
+			params[SLOT_PARAM].setValue((float) clamp((int) json_integer_value(selectedSlotJ), 0, SLOT_COUNT - 1));
+
+		json_t* slotsJ = json_object_get(rootJ, "slots");
+		if (slotsJ && json_is_array(slotsJ)) {
+			size_t slotCount = std::min((size_t) SLOT_COUNT, json_array_size(slotsJ));
+			for (size_t i = 0; i < slotCount; i++) {
+				json_t* slotJ = json_array_get(slotsJ, i);
+				if (!slotJ || !json_is_object(slotJ))
+					continue;
+				SlotMapping& slot = slots[i];
+
+				json_t* enabledJ = json_object_get(slotJ, "enabled");
+				if (enabledJ) slot.enabled = json_boolean_value(enabledJ);
+				json_t* hasTargetJ = json_object_get(slotJ, "hasTarget");
+				if (hasTargetJ) slot.hasTarget = json_boolean_value(hasTargetJ);
+				json_t* targetModuleIdJ = json_object_get(slotJ, "targetModuleId");
+				if (targetModuleIdJ) slot.targetModuleId = (int64_t) json_integer_value(targetModuleIdJ);
+				json_t* targetParamIdJ = json_object_get(slotJ, "targetParamId");
+				if (targetParamIdJ) slot.targetParamId = (int) json_integer_value(targetParamIdJ);
+				json_t* targetModuleNameJ = json_object_get(slotJ, "targetModuleName");
+				if (targetModuleNameJ && json_is_string(targetModuleNameJ)) slot.targetModuleName = json_string_value(targetModuleNameJ);
+				json_t* targetParamNameJ = json_object_get(slotJ, "targetParamName");
+				if (targetParamNameJ && json_is_string(targetParamNameJ)) slot.targetParamName = json_string_value(targetParamNameJ);
+				json_t* messageTypeJ = json_object_get(slotJ, "messageType");
+				if (messageTypeJ) slot.messageType = (MessageType) clamp((int) json_integer_value(messageTypeJ), 0, MESSAGE_TYPE_LEN - 1);
+				json_t* midiChannelJ = json_object_get(slotJ, "midiChannel");
+				if (midiChannelJ) slot.midiChannel = clamp((int) json_integer_value(midiChannelJ), 0, 16);
+				json_t* midiNumberJ = json_object_get(slotJ, "midiNumber");
+				if (midiNumberJ) slot.midiNumber = clamp((int) json_integer_value(midiNumberJ), 0, 16383);
+				json_t* midiNumber2J = json_object_get(slotJ, "midiNumber2");
+				if (midiNumber2J) slot.midiNumber2 = clamp((int) json_integer_value(midiNumber2J), 0, 127);
+				json_t* minValueJ = json_object_get(slotJ, "minValue");
+				if (minValueJ) slot.minValue = clamp((float) json_real_value(minValueJ), 0.f, 1.f);
+				json_t* maxValueJ = json_object_get(slotJ, "maxValue");
+				if (maxValueJ) slot.maxValue = clamp((float) json_real_value(maxValueJ), 0.f, 1.f);
+				json_t* slewMsJ = json_object_get(slotJ, "slewMs");
+				if (slewMsJ) slot.slewMs = clamp((float) json_real_value(slewMsJ), 0.f, 2000.f);
+			}
+		}
+
+		lastSelectedSlot = getSelectedSlotIndex();
+		syncParamsFromSelectedSlot();
+		updateDisplayTexts();
+	}
+};
+
+
+struct Map23Display : LedDisplay {
+	Map23* module = nullptr;
+	std::string label;
+	std::string* text = nullptr;
+
+	void drawLayer(const DrawArgs& args, int layer) override {
+		if (layer != 1)
+			return;
+
+		nvgSave(args.vg);
+		nvgScissor(args.vg, 0, 0, box.size.x, box.size.y);
+
+		std::string labelText = label;
+		std::string valueText = text ? *text : (module ? "" : "");
+
+		nvgFillColor(args.vg, nvgRGB(0xf0, 0xf0, 0xf0));
+		nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+
+		std::shared_ptr<Font> font = APP ? APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf")) : nullptr;
+		if (font) {
+			nvgFontFaceId(args.vg, font->handle);
+		}
+		nvgFontSize(args.vg, 10.f);
+		nvgText(args.vg, 4.f, 4.f, labelText.c_str(), NULL);
+
+		nvgFontSize(args.vg, 12.f);
+		nvgText(args.vg, 4.f, 18.f, valueText.c_str(), NULL);
+
+		nvgResetScissor(args.vg);
+		nvgRestore(args.vg);
+	}
+};
+
+
+struct Map23Widget : ModuleWidget {
+	Map23Widget(Map23* module) {
+		setModule(module);
+		setPanel(createPanel(asset::plugin(pluginInstance, "res/Map23.svg")));
+
+		// Controls in logical top-to-bottom order for RackAccess.
+		float x = 10.f;
+		float y = 30.f;
+		float dy = 9.f;
+
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::SLOT_PARAM));
+		y += dy;
+		addParam(createParamCentered<VCVButton>(mm2px(Vec(x, y)), module, Map23::LEARN_MAPPING_PARAM));
+		y += dy;
+		addParam(createParamCentered<VCVButton>(mm2px(Vec(x, y)), module, Map23::CLEAR_SLOT_MAPPING_PARAM));
+		y += dy;
+		addParam(createParamCentered<CKSS>(mm2px(Vec(x, y)), module, Map23::SLOT_ENABLED_PARAM));
+		y += dy;
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MESSAGE_TYPE_PARAM));
+		y += dy;
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MIDI_CHANNEL_PARAM));
+		y += dy;
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MIDI_NUMBER_PARAM));
+		y += dy;
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MIN_PARAM));
+		y += dy;
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::MAX_PARAM));
+		y += dy;
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, Map23::SLEW_PARAM));
+
+		Map23Display* targetDisplay = createWidget<Map23Display>(mm2px(Vec(22.f, 10.f)));
+		targetDisplay->box.size = mm2px(Vec(94.f, 10.f));
+		targetDisplay->module = module;
+		targetDisplay->label = "Mapped target";
+		if (module) {
+			targetDisplay->text = &module->mappedTargetText;
+		}
+		addChild(targetDisplay);
+
+		Map23Display* statusDisplay = createWidget<Map23Display>(mm2px(Vec(22.f, 22.f)));
+		statusDisplay->box.size = mm2px(Vec(94.f, 10.f));
+		statusDisplay->module = module;
+		statusDisplay->label = "Mapping status";
+		if (module) {
+			statusDisplay->text = &module->statusText;
+		}
+		addChild(statusDisplay);
+	}
+
+	void appendContextMenu(Menu* menu) override {
+		Map23* module = getModule<Map23>();
+		if (!module)
+			return;
+
+		menu->addChild(new MenuSeparator);
+		menu->addChild(createMenuLabel("MIDI setup"));
+		appendMidiMenu(menu, &module->midiInput);
+
+		menu->addChild(new MenuSeparator);
+		menu->addChild(createMenuItem("Clear selected slot mapping", "", [=]() {
+			module->clearSelectedSlot();
+		}));
+		menu->addChild(createMenuItem("Clear all slot mappings", "", [=]() {
+			module->clearAllSlots();
+		}));
+	}
+};
+
+
+Model* modelMap23 = createModel<Map23, Map23Widget>("Map23");

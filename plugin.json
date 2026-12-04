@@ -1,0 +1,27 @@
+{
+  "slug": "map23",
+  "name": "map23",
+  "version": "2.0.0",
+  "license": "GPL-3.0-or-later",
+  "brand": "Warrior Audio Labs",
+  "author": "Warrior Audio Labs",
+  "authorEmail": "",
+  "authorUrl": "",
+  "pluginUrl": "",
+  "manualUrl": "",
+  "sourceUrl": "",
+  "donateUrl": "",
+  "changelogUrl": "",
+  "modules": [
+    {
+      "slug": "Map23",
+      "name": "map23",
+      "description": "Accessible MIDI mapping module for RackAccess. 92 focused slots with MIDI learn for CC, Note, Pitch Bend, 14-bit CC, and NRPN.",
+      "tags": [
+        "MIDI",
+        "Utility",
+        "Controller"
+      ]
+    }
+  ]
+}

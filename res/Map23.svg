@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="128.5mm" viewBox="0 0 120 128.5">
+  <rect x="0" y="0" width="120" height="128.5" fill="#1f1f1f"/>
+  <rect x="1" y="1" width="118" height="126.5" fill="none" stroke="#888" stroke-width="0.5"/>
+  <text x="60" y="8" font-family="sans-serif" font-size="5" fill="#f0f0f0" text-anchor="middle">map23</text>
+  <text x="60" y="14" font-family="sans-serif" font-size="3" fill="#cccccc" text-anchor="middle">Warrior Audio Labs</text>
+
+  <text x="10" y="30" font-family="sans-serif" font-size="3" fill="#f0f0f0">Slot</text>
+  <text x="10" y="58" font-family="sans-serif" font-size="3" fill="#f0f0f0">Learn</text>
+  <text x="10" y="86" font-family="sans-serif" font-size="3" fill="#f0f0f0">Clear</text>
+  <text x="10" y="114" font-family="sans-serif" font-size="3" fill="#f0f0f0">Enabled</text>
+
+  <text x="22" y="22" font-family="sans-serif" font-size="2.8" fill="#cccccc">Mapped target / Status (visual)</text>
+</svg>
