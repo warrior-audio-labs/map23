@@ -412,7 +412,7 @@ struct Map23 : Module {
 		resetMidiDetectionState();
 		needsLearnSnapshot = true;
 		hasPendingMidi = false;
-		map23Log(string::f("[map23] Learn started. slot=%d", getSelectedSlotIndex() + 1));
+		map23Log(string::f("[map23] Learn started. slot=%d midiDevice=%s", getSelectedSlotIndex() + 1, midiInput.getDeviceName(midiInput.deviceId).c_str()));
 		setStatus("Listening for target parameter");
 	}
 
@@ -682,8 +682,11 @@ struct Map23 : Module {
 		slot.targetParamName = targetModule->paramQuantities[paramId] ? targetModule->paramQuantities[paramId]->name : string::f("Param %d", paramId + 1);
 
 		learnState = LEARN_MIDI;
-		map23Log(string::f("[map23] Target captured. slot=%d module=%s param=%s", getSelectedSlotIndex() + 1, slot.targetModuleName.c_str(), slot.targetParamName.c_str()));
-		setStatus("Listening for MIDI");
+		map23Log(string::f("[map23] Target captured. slot=%d module=%s param=%s midiDevice=%s", getSelectedSlotIndex() + 1, slot.targetModuleName.c_str(), slot.targetParamName.c_str(), midiInput.getDeviceName(midiInput.deviceId).c_str()));
+		if (midiInput.deviceId < 0)
+			setStatus("Listening for MIDI (select MIDI device in module menu)");
+		else
+			setStatus("Listening for MIDI");
 		updateDisplayTexts();
 	}
 
