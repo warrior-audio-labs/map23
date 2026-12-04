@@ -1425,8 +1425,8 @@ struct Map23Widget : ModuleWidget {
 				if (mw && mw->module == module) moduleHasFocus = true;
 			}
 		}
-		bool allowShortcut = moduleHasFocus || (module->learnState != Map23::LEARN_IDLE);
-		if (allowShortcut && APP && APP->window && APP->window->win) {
+		// Allow shortcut globally for this module instance (reliable in Rack/RackAccess).
+		if (APP && APP->window && APP->window->win) {
 			int keyState = glfwGetKey(APP->window->win, GLFW_KEY_1);
 			bool cmdHeld =
 				glfwGetKey(APP->window->win, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS ||
