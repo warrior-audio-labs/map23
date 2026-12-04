@@ -1336,6 +1336,7 @@ struct Map23Widget : ModuleWidget {
 	ReadOnlyTextField* lastMidiValueField = nullptr;
 	ParamWidget* statusParamWidget = nullptr;
 	bool commandLWasHeld = false;
+	bool commandLFocusLogged = false;
 
 	Map23Widget(Map23* module) {
 		setModule(module);
@@ -1414,8 +1415,14 @@ struct Map23Widget : ModuleWidget {
 				ParamWidget* pw = dynamic_cast<ParamWidget*>(hovered);
 				if (pw && pw->module == module) moduleHasFocus = true;
 			}
+			// Fallback: selected module widget is this map23.
+			if (!moduleHasFocus) {
+				ModuleWidget* mw = dynamic_cast<ModuleWidget*>(selected);
+				if (mw && mw->module == module) moduleHasFocus = true;
+			}
 		}
-		if (moduleHasFocus && APP && APP->window && APP->window->win) {
+		bool allowShortcut = moduleHasFocus || (module->learnState != Map23::LEARN_IDLE);
+		if (allowShortcut && APP && APP->window && APP->window->win) {
 			int lState = glfwGetKey(APP->window->win, GLFW_KEY_L);
 			bool cmdHeld =
 				glfwGetKey(APP->window->win, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS ||
