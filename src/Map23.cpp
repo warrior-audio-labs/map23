@@ -187,6 +187,7 @@ struct Map23 : Module {
 	std::vector<float> learnParamSnapshot;
 	std::vector<int64_t> learnParamModuleIds;
 	std::vector<int> learnParamIds;
+	bool needsLearnSnapshot = false;
 
 	// 14-bit CC / NRPN detection helpers
 	bool nrpnMsbSeen = false;
@@ -350,6 +351,7 @@ struct Map23 : Module {
 
 	void cancelLearn() {
 		learnState = LEARN_IDLE;
+		needsLearnSnapshot = false;
 		setStatus("Learn canceled");
 	}
 
@@ -362,7 +364,7 @@ struct Map23 : Module {
 		lastTouchedModuleId = -1;
 		lastTouchedParamId = -1;
 		resetMidiDetectionState();
-		takeLearnParamSnapshot();
+		needsLearnSnapshot = true;
 		setStatus("Listening for target parameter");
 	}
 
@@ -581,6 +583,7 @@ struct Map23 : Module {
 		if (learnState != LEARN_IDLE) {
 			// Keep learn simple and predictable: cancel if user changes slot.
 			learnState = LEARN_IDLE;
+			needsLearnSnapshot = false;
 			setStatus("Idle");
 		}
 		lastMidiValueText = "None";
@@ -939,6 +942,67 @@ struct Map23 : Module {
 
 	int64_t argsFrame = 0;
 
+	void processLearnTargetUI() {
+		if (learnState != LEARN_TARGET)
+			return;
+		if (!APP || !APP->scene || !APP->scene->rack)
+			return;
+
+		ParamWidget* touched = APP->scene->rack->getTouchedParam();
+		if (touched && touched->getParamQuantity()) {
+			ParamQuantity* pq = touched->getParamQuantity();
+			if (pq && pq->module && !isOwnParam(pq->module->id, pq->paramId)) {
+				int64_t moduleId = pq->module->id;
+				int paramId = pq->paramId;
+				if (moduleId != lastTouchedModuleId || paramId != lastTouchedParamId) {
+					lastTouchedModuleId = moduleId;
+					lastTouchedParamId = paramId;
+					captureTargetParam(pq->module, paramId);
+					return;
+				}
+			}
+		}
+
+		// Conservative fallback: if no touched param was captured, detect a single changed parameter.
+		// This helps keyboard-driven workflows where touchedParam may not be set.
+		if (!touched) {
+			int changedCount = 0;
+			int64_t changedModuleId = -1;
+			int changedParamId = -1;
+			Module* changedModule = nullptr;
+
+			size_t snapshotIndex = 0;
+			for (ModuleWidget* mw : APP->scene->rack->getModules()) {
+				Module* m = mw ? mw->module : NULL;
+				if (!m || m->id == this->id)
+					continue;
+				for (size_t p = 0; p < m->params.size(); p++) {
+					float current = m->params[p].getValue();
+					float baseline = (snapshotIndex < learnParamSnapshot.size()) ? learnParamSnapshot[snapshotIndex] : current;
+					if (std::fabs(current - baseline) >= 0.001f) {
+						changedCount++;
+						changedModuleId = m->id;
+						changedParamId = (int) p;
+						changedModule = m;
+						if (changedCount > 1)
+							break;
+					}
+					snapshotIndex++;
+				}
+				if (changedCount > 1)
+					break;
+			}
+
+			if (changedCount == 1 && changedModule && !isOwnParam(changedModuleId, changedParamId)) {
+				if (changedModuleId != lastTouchedModuleId || changedParamId != lastTouchedParamId) {
+					lastTouchedModuleId = changedModuleId;
+					lastTouchedParamId = changedParamId;
+					captureTargetParam(changedModule, changedParamId);
+				}
+			}
+		}
+	}
+
 	void process(const ProcessArgs& args) override {
 		argsFrame = args.frame;
 
@@ -965,61 +1029,7 @@ struct Map23 : Module {
 		if (params[CLEAR_SLOT_MAPPING_PARAM].getValue() > 0.f)
 			params[CLEAR_SLOT_MAPPING_PARAM].setValue(0.f);
 
-		// Learn target.
-		if (learnState == LEARN_TARGET && APP && APP->scene && APP->scene->rack) {
-			ParamWidget* touched = APP->scene->rack->getTouchedParam();
-			if (touched && touched->getParamQuantity()) {
-				ParamQuantity* pq = touched->getParamQuantity();
-				if (pq && pq->module && !isOwnParam(pq->module->id, pq->paramId)) {
-					int64_t moduleId = pq->module->id;
-					int paramId = pq->paramId;
-					if (moduleId != lastTouchedModuleId || paramId != lastTouchedParamId) {
-						lastTouchedModuleId = moduleId;
-						lastTouchedParamId = paramId;
-						captureTargetParam(pq->module, paramId);
-					}
-				}
-			}
-
-			// Conservative fallback: if no touched param was captured, detect a single changed parameter.
-			// This helps keyboard-driven workflows where touchedParam may not be set.
-			if (learnState == LEARN_TARGET && !touched && APP && APP->scene && APP->scene->rack) {
-				int changedCount = 0;
-				int64_t changedModuleId = -1;
-				int changedParamId = -1;
-				Module* changedModule = nullptr;
-
-				size_t snapshotIndex = 0;
-				for (ModuleWidget* mw : APP->scene->rack->getModules()) {
-					Module* m = mw ? mw->module : NULL;
-					if (!m || m->id == this->id)
-						continue;
-					for (size_t p = 0; p < m->params.size(); p++) {
-						float current = m->params[p].getValue();
-						float baseline = (snapshotIndex < learnParamSnapshot.size()) ? learnParamSnapshot[snapshotIndex] : current;
-						if (std::fabs(current - baseline) >= 0.001f) {
-							changedCount++;
-							changedModuleId = m->id;
-							changedParamId = (int) p;
-							changedModule = m;
-							if (changedCount > 1)
-								break;
-						}
-						snapshotIndex++;
-					}
-					if (changedCount > 1)
-						break;
-				}
-
-				if (changedCount == 1 && changedModule && !isOwnParam(changedModuleId, changedParamId)) {
-					if (changedModuleId != lastTouchedModuleId || changedParamId != lastTouchedParamId) {
-						lastTouchedModuleId = changedModuleId;
-						lastTouchedParamId = changedParamId;
-						captureTargetParam(changedModule, changedParamId);
-					}
-				}
-			}
-		}
+		// Target learn is handled in UI thread (widget step) to avoid engine-thread UI access.
 
 		// MIDI.
 		if (learnState == LEARN_MIDI) {
@@ -1268,6 +1278,11 @@ struct Map23Widget : ModuleWidget {
 		Map23* module = getModule<Map23>();
 		if (!module)
 			return;
+		if (module->needsLearnSnapshot) {
+			module->takeLearnParamSnapshot();
+			module->needsLearnSnapshot = false;
+		}
+		module->processLearnTargetUI();
 		module->flushUndoCapture();
 		if (mappedTargetField)
 			mappedTargetField->setLockedText("Mapped target: " + module->mappedTargetText);
