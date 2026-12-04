@@ -1372,7 +1372,7 @@ struct Map23Widget : ModuleWidget {
 		Map23* module = getModule<Map23>();
 		if (!module)
 			return false;
-		if (action == GLFW_PRESS && (mods & RACK_MOD_ALT) && (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)) {
+		if (action == GLFW_PRESS && (mods & RACK_MOD_CTRL) && key == GLFW_KEY_L) {
 			if (module->learnState == Map23::LEARN_MIDI && module->hasPendingMidi) {
 				module->confirmPendingMapping();
 			}
