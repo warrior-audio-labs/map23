@@ -177,6 +177,7 @@ struct Map23 : Module {
 	json_t* pendingUndoOld = nullptr;
 	bool pendingUndoCommit = false;
 	std::string pendingUndoName = "change map23 mapping";
+	bool statusChangedForUI = false;
 
 	int lastSelectedSlot = -1;
 	dsp::SchmittTrigger learnTrigger;
@@ -189,6 +190,8 @@ struct Map23 : Module {
 	int pendingMidiNumber = 0;
 	int pendingMidiValue = 0;
 	int pendingMidiValue2 = -1;
+	SlotMapping pendingOldSlot;
+	bool hasPendingOldSlot = false;
 
 	midi::InputQueue midiInput;
 	int64_t lastTouchedModuleId = -1;
@@ -302,7 +305,10 @@ struct Map23 : Module {
 	}
 
 	void setStatus(const std::string& text) {
-		statusText = text;
+		if (statusText != text) {
+			statusText = text;
+			statusChangedForUI = true;
+		}
 	}
 
 	void beginUndoCapture(const std::string& name = "change map23 mapping") {
@@ -360,9 +366,16 @@ struct Map23 : Module {
 	}
 
 	void cancelLearn() {
+		if (hasPendingMidi && hasPendingOldSlot) {
+			getSelectedSlot() = pendingOldSlot;
+			syncParamsFromSelectedSlot();
+			updateDisplayTexts();
+		}
 		learnState = LEARN_IDLE;
 		needsLearnSnapshot = false;
 		hasPendingMidi = false;
+		hasPendingOldSlot = false;
+		cancelUndoCapture();
 		setStatus("Learn canceled");
 	}
 
@@ -594,9 +607,15 @@ struct Map23 : Module {
 		updateDisplayTexts();
 		if (learnState != LEARN_IDLE) {
 			// Keep learn simple and predictable: cancel if user changes slot.
+			if (hasPendingMidi && hasPendingOldSlot) {
+				getSelectedSlot() = pendingOldSlot;
+				syncParamsFromSelectedSlot();
+			}
 			learnState = LEARN_IDLE;
 			needsLearnSnapshot = false;
 			hasPendingMidi = false;
+			hasPendingOldSlot = false;
+			cancelUndoCapture();
 			setStatus("Idle");
 		}
 		lastMidiValueText = "None";
@@ -645,13 +664,32 @@ struct Map23 : Module {
 	}
 
 	void applyMidiToSelectedSlot(MessageType type, int channel, int number, int value, int value2 = -1) {
-		// Store as pending MIDI capture; user confirms with Confirm mapping button.
+		// Store pending capture and preview detected values. Confirm will finalize.
+		if (!hasPendingMidi) {
+			pendingOldSlot = getSelectedSlot();
+			hasPendingOldSlot = true;
+			beginUndoCapture("map MIDI to slot");
+		}
+
 		hasPendingMidi = true;
 		pendingMidiType = type;
 		pendingMidiChannel = channel;
 		pendingMidiNumber = number;
 		pendingMidiValue = value;
 		pendingMidiValue2 = value2;
+
+		SlotMapping& slot = getSelectedSlot();
+		slot.messageType = type;
+		slot.midiChannel = channel;
+		slot.midiNumber = number;
+		if (type == MESSAGE_14BIT_CC && value2 >= 0)
+			slot.midiNumber2 = value2;
+		slot.lastMidiValue = value;
+
+		// Sync UI params to captured/detected values for immediate feedback.
+		params[MESSAGE_TYPE_PARAM].setValue((float) slot.messageType);
+		params[MIDI_CHANNEL_PARAM].setValue((float) slot.midiChannel);
+		params[MIDI_NUMBER_PARAM].setValue((float) slot.midiNumber);
 
 		lastMidiValueText = describeMidiValue(type, value);
 		setStatus("MIDI captured. Press Confirm mapping to save");
@@ -663,21 +701,8 @@ struct Map23 : Module {
 			setStatus("No pending MIDI mapping to confirm");
 			return;
 		}
-		beginUndoCapture("map MIDI to slot");
-		SlotMapping& slot = getSelectedSlot();
-		slot.messageType = pendingMidiType;
-		slot.midiChannel = pendingMidiChannel;
-		slot.midiNumber = pendingMidiNumber;
-		if (pendingMidiType == MESSAGE_14BIT_CC && pendingMidiValue2 >= 0)
-			slot.midiNumber2 = pendingMidiValue2;
-		slot.lastMidiValue = pendingMidiValue;
-
-		// Sync UI params to captured values.
-		params[MESSAGE_TYPE_PARAM].setValue((float) slot.messageType);
-		params[MIDI_CHANNEL_PARAM].setValue((float) slot.midiChannel);
-		params[MIDI_NUMBER_PARAM].setValue((float) slot.midiNumber);
-
 		hasPendingMidi = false;
+		hasPendingOldSlot = false;
 		learnState = LEARN_IDLE;
 		setStatus("Mapped");
 		updateDisplayTexts();
@@ -1062,13 +1087,13 @@ struct Map23 : Module {
 		// Target learn is handled in UI thread (widget step) to avoid engine-thread UI access.
 
 		// MIDI.
-		if (learnState == LEARN_MIDI && !hasPendingMidi) {
+		if (learnState == LEARN_MIDI) {
+			// Allow capture/re-capture while waiting for confirmation.
 			processMidiLearn();
 		}
-		else if (learnState != LEARN_MIDI) {
+		else {
 			processMappedMidi();
 		}
-		// When MIDI is captured and pending confirmation, ignore further MIDI until confirm/cancel.
 
 		applyMappedValues(args.sampleTime);
 
@@ -1318,8 +1343,14 @@ struct Map23Widget : ModuleWidget {
 		module->flushUndoCapture();
 		if (mappedTargetField)
 			mappedTargetField->setLockedText("Mapped target: " + module->mappedTargetText);
-		if (statusField)
+		if (statusField) {
 			statusField->setLockedText("Mapping status: " + module->statusText);
+			if (module->statusChangedForUI) {
+				// Move focus to status field so screen readers can announce the change.
+				APP->event->setSelectedWidget(statusField);
+				module->statusChangedForUI = false;
+			}
+		}
 		if (lastMidiValueField)
 			lastMidiValueField->setLockedText("Last MIDI value: " + module->lastMidiValueText);
 	}
