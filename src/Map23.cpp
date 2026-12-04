@@ -1341,6 +1341,7 @@ struct Map23Widget : ModuleWidget {
 	ParamWidget* statusParamWidget = nullptr;
 	bool commandLWasHeld = false;
 	bool commandLFocusLogged = false;
+	static int64_t lastShortcutFrame;
 
 	Map23Widget(Map23* module) {
 		setModule(module);
@@ -1438,12 +1439,16 @@ struct Map23Widget : ModuleWidget {
 				glfwGetKey(APP->window->win, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
 			bool comboHeld = (keyState == GLFW_PRESS) && cmdHeld && shiftHeld;
 			if (comboHeld && !commandLWasHeld) {
-				map23Log(string::f("[map23] Command+Shift+1 shortcut triggered. slot=%d", module->getSelectedSlotIndex() + 1));
-				if (module->learnState == Map23::LEARN_MIDI && module->hasPendingMidi) {
-					module->confirmPendingMapping();
-				}
-				else {
-					module->startLearn();
+				int64_t frame = APP && APP->engine ? APP->engine->getFrame() : 0;
+				if (frame != lastShortcutFrame) {
+					lastShortcutFrame = frame;
+					map23Log(string::f("[map23] Command+Shift+1 shortcut triggered. moduleId=%lld slot=%d learnState=%d pending=%d", (long long) module->id, module->getSelectedSlotIndex() + 1, (int) module->learnState, module->hasPendingMidi ? 1 : 0));
+					if (module->learnState == Map23::LEARN_MIDI && module->hasPendingMidi) {
+						module->confirmPendingMapping();
+					}
+					else {
+						module->startLearn();
+					}
 				}
 			}
 			commandLWasHeld = comboHeld;
@@ -1535,5 +1540,7 @@ struct Map23Widget : ModuleWidget {
 	}
 };
 
+
+int64_t Map23Widget::lastShortcutFrame = -100000;
 
 Model* modelMap23 = createModel<Map23, Map23Widget>("Map23");
