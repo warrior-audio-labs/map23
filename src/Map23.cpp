@@ -38,6 +38,7 @@ struct Map23 : Module {
 	enum ParamId {
 		SLOT_PARAM,
 		LEARN_MAPPING_PARAM,
+		CONFIRM_MAPPING_PARAM,
 		CLEAR_SLOT_MAPPING_PARAM,
 		SLOT_ENABLED_PARAM,
 		MESSAGE_TYPE_PARAM,
@@ -179,7 +180,15 @@ struct Map23 : Module {
 
 	int lastSelectedSlot = -1;
 	dsp::SchmittTrigger learnTrigger;
+	dsp::SchmittTrigger confirmTrigger;
 	dsp::SchmittTrigger clearTrigger;
+
+	bool hasPendingMidi = false;
+	MessageType pendingMidiType = MESSAGE_CC;
+	int pendingMidiChannel = 0;
+	int pendingMidiNumber = 0;
+	int pendingMidiValue = 0;
+	int pendingMidiValue2 = -1;
 
 	midi::InputQueue midiInput;
 	int64_t lastTouchedModuleId = -1;
@@ -226,6 +235,7 @@ struct Map23 : Module {
 		paramQuantities[SLOT_PARAM]->snapEnabled = true;
 
 		configButton(LEARN_MAPPING_PARAM, "Learn mapping");
+		configButton(CONFIRM_MAPPING_PARAM, "Confirm mapping");
 		configButton(CLEAR_SLOT_MAPPING_PARAM, "Clear slot mapping");
 		configSwitch(SLOT_ENABLED_PARAM, 0.f, 1.f, 1.f, "Slot enabled", {"Off", "On"});
 
@@ -352,6 +362,7 @@ struct Map23 : Module {
 	void cancelLearn() {
 		learnState = LEARN_IDLE;
 		needsLearnSnapshot = false;
+		hasPendingMidi = false;
 		setStatus("Learn canceled");
 	}
 
@@ -365,6 +376,7 @@ struct Map23 : Module {
 		lastTouchedParamId = -1;
 		resetMidiDetectionState();
 		needsLearnSnapshot = true;
+		hasPendingMidi = false;
 		setStatus("Listening for target parameter");
 	}
 
@@ -584,6 +596,7 @@ struct Map23 : Module {
 			// Keep learn simple and predictable: cancel if user changes slot.
 			learnState = LEARN_IDLE;
 			needsLearnSnapshot = false;
+			hasPendingMidi = false;
 			setStatus("Idle");
 		}
 		lastMidiValueText = "None";
@@ -632,21 +645,39 @@ struct Map23 : Module {
 	}
 
 	void applyMidiToSelectedSlot(MessageType type, int channel, int number, int value, int value2 = -1) {
+		// Store as pending MIDI capture; user confirms with Confirm mapping button.
+		hasPendingMidi = true;
+		pendingMidiType = type;
+		pendingMidiChannel = channel;
+		pendingMidiNumber = number;
+		pendingMidiValue = value;
+		pendingMidiValue2 = value2;
+
+		lastMidiValueText = describeMidiValue(type, value);
+		setStatus("MIDI captured. Press Confirm mapping to save");
+		updateDisplayTexts();
+	}
+
+	void confirmPendingMapping() {
+		if (!(learnState == LEARN_MIDI && hasPendingMidi)) {
+			setStatus("No pending MIDI mapping to confirm");
+			return;
+		}
 		beginUndoCapture("map MIDI to slot");
 		SlotMapping& slot = getSelectedSlot();
-		slot.messageType = type;
-		slot.midiChannel = channel;
-		slot.midiNumber = number;
-		if (type == MESSAGE_14BIT_CC && value2 >= 0)
-			slot.midiNumber2 = value2;
-		slot.lastMidiValue = value;
+		slot.messageType = pendingMidiType;
+		slot.midiChannel = pendingMidiChannel;
+		slot.midiNumber = pendingMidiNumber;
+		if (pendingMidiType == MESSAGE_14BIT_CC && pendingMidiValue2 >= 0)
+			slot.midiNumber2 = pendingMidiValue2;
+		slot.lastMidiValue = pendingMidiValue;
 
 		// Sync UI params to captured values.
 		params[MESSAGE_TYPE_PARAM].setValue((float) slot.messageType);
 		params[MIDI_CHANNEL_PARAM].setValue((float) slot.midiChannel);
 		params[MIDI_NUMBER_PARAM].setValue((float) slot.midiNumber);
 
-		lastMidiValueText = describeMidiValue(type, value);
+		hasPendingMidi = false;
 		learnState = LEARN_IDLE;
 		setStatus("Mapped");
 		updateDisplayTexts();
@@ -1020,6 +1051,10 @@ struct Map23 : Module {
 			startLearn();
 		}
 
+		if (confirmTrigger.process(params[CONFIRM_MAPPING_PARAM].getValue() >= 0.5f)) {
+			confirmPendingMapping();
+		}
+
 		if (clearTrigger.process(params[CLEAR_SLOT_MAPPING_PARAM].getValue() >= 0.5f)) {
 			clearSelectedSlot();
 		}
@@ -1027,12 +1062,13 @@ struct Map23 : Module {
 		// Target learn is handled in UI thread (widget step) to avoid engine-thread UI access.
 
 		// MIDI.
-		if (learnState == LEARN_MIDI) {
+		if (learnState == LEARN_MIDI && !hasPendingMidi) {
 			processMidiLearn();
 		}
-		else {
+		else if (learnState != LEARN_MIDI) {
 			processMappedMidi();
 		}
+		// When MIDI is captured and pending confirmation, ignore further MIDI until confirm/cancel.
 
 		applyMappedValues(args.sampleTime);
 
@@ -1254,8 +1290,9 @@ struct Map23Widget : ModuleWidget {
 
 		// Learn/clear action group
 		addParam(createParamCentered<VCVButton>(mm2px(Vec(18.f, 58.f)), module, Map23::LEARN_MAPPING_PARAM));
-		addParam(createParamCentered<VCVButton>(mm2px(Vec(18.f, 72.f)), module, Map23::CLEAR_SLOT_MAPPING_PARAM));
-		addParam(createParamCentered<CKSS>(mm2px(Vec(18.f, 86.f)), module, Map23::SLOT_ENABLED_PARAM));
+		addParam(createParamCentered<VCVButton>(mm2px(Vec(18.f, 68.f)), module, Map23::CONFIRM_MAPPING_PARAM));
+		addParam(createParamCentered<VCVButton>(mm2px(Vec(18.f, 78.f)), module, Map23::CLEAR_SLOT_MAPPING_PARAM));
+		addParam(createParamCentered<CKSS>(mm2px(Vec(18.f, 88.f)), module, Map23::SLOT_ENABLED_PARAM));
 
 		// MIDI mapping settings group
 		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(18.f, 108.f)), module, Map23::MESSAGE_TYPE_PARAM));

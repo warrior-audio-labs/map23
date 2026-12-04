@@ -35,8 +35,9 @@
   <!-- Actions -->
   <text x="8" y="52" class="section">Actions</text>
   <text x="18" y="66" text-anchor="middle" class="label">Learn</text>
-  <text x="18" y="80" text-anchor="middle" class="label">Clear</text>
-  <text x="18" y="94" text-anchor="middle" class="label">Enabled</text>
+  <text x="18" y="76" text-anchor="middle" class="label">Confirm</text>
+  <text x="18" y="86" text-anchor="middle" class="label">Clear</text>
+  <text x="18" y="96" text-anchor="middle" class="label">Enabled</text>
 
   <!-- MIDI settings -->
   <text x="8" y="102" class="section">MIDI</text>
