@@ -1328,6 +1328,7 @@ struct Map23Widget : ModuleWidget {
 	ReadOnlyTextField* mappedTargetField = nullptr;
 	ReadOnlyTextField* statusField = nullptr;
 	ReadOnlyTextField* lastMidiValueField = nullptr;
+	ParamWidget* statusParamWidget = nullptr;
 	bool commandLWasHeld = false;
 
 	Map23Widget(Map23* module) {
@@ -1339,7 +1340,8 @@ struct Map23Widget : ModuleWidget {
 
 		// Slot navigation group
 		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(18.f, 36.f)), module, Map23::SLOT_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(32.f, 36.f)), module, Map23::STATUS_PARAM));
+		statusParamWidget = createParamCentered<RoundBlackKnob>(mm2px(Vec(32.f, 36.f)), module, Map23::STATUS_PARAM);
+		addParam(statusParamWidget);
 
 		// Status feedback group (tabbable read-only text fields)
 		mappedTargetField = createWidget<ReadOnlyTextField>(mm2px(Vec(44.f, 31.f)));
@@ -1422,6 +1424,12 @@ struct Map23Widget : ModuleWidget {
 			mappedTargetField->setLockedText("Mapped target: " + module->mappedTargetText);
 		if (statusField) {
 			statusField->setLockedText("Mapping status: " + module->statusText);
+		}
+		if (module->statusChangedForUI) {
+			// Safe feedback: move focus to Status param (standard param widget), not text field.
+			if (statusParamWidget && APP && APP->event) {
+				APP->event->setSelectedWidget(statusParamWidget);
+			}
 			module->statusChangedForUI = false;
 		}
 		if (lastMidiValueField)
