@@ -42,6 +42,7 @@ This document is the development guide for implementation. It is not user-facing
 - Every important action must be reachable by Tab/Shift+Tab and operable with standard RackAccess keys.
 - Use standard `ParamWidget`s, buttons, switches, and text displays.
 - Keep panel tab order logical: top-to-bottom, left-to-right, grouped by function.
+- Group related controls sensibly next to each other (for example, gate sliders together, length sliders together). Keep functional groups contiguous in both panel layout and RackAccess tab order.
 - Expose state as visible params/text (slot, target, status, message type, channel, number, enabled).
 - Put bulk actions in module context menu (RackAccess-accessible).
 - Make mapping edits undoable through Rack history where possible.

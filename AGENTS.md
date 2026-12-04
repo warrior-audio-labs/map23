@@ -15,6 +15,7 @@ These modules must be compatible with RackAccess and must be easy for a blind VC
 - Prefer standard VCV Rack widgets, params, ports, menus, and undo/history patterns so RackAccess can expose them reliably.
 - Avoid mouse-only or hidden-gesture-only interactions for important actions.
 - Give params, ports, and menu items clear, specific names.
+- Group related controls sensibly next to each other (for example, gate controls together, length controls together). Keep functional groups contiguous in both panel layout and RackAccess tab order.
 
 ## Required references
 - Primary local design reference: `/Users/studiomac/Documents/open code projects/VCV Rack accessible modules/Designing for Rec Access.md`
