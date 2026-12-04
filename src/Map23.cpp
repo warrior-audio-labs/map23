@@ -210,6 +210,7 @@ struct Map23 : Module {
 	bool pendingUndoCommit = false;
 	std::string pendingUndoName = "change map23 mapping";
 	bool statusChangedForUI = false;
+	bool focusStatusParamOnChange = false;
 
 	int lastSelectedSlot = -1;
 	dsp::SchmittTrigger learnTrigger;
@@ -418,6 +419,7 @@ struct Map23 : Module {
 		cancelUndoCapture();
 		map23Log(string::f("[map23] Learn canceled. slot=%d", getSelectedSlotIndex() + 1));
 		setStatus("Learn canceled");
+		focusStatusParamOnChange = true;
 	}
 
 	void startLearn() {
@@ -753,6 +755,7 @@ struct Map23 : Module {
 		if (!(learnState == LEARN_MIDI && hasPendingMidi)) {
 			map23Log(string::f("[map23] Confirm pressed with no pending mapping. slot=%d learnState=%d", getSelectedSlotIndex() + 1, (int) learnState));
 			setStatus("No pending MIDI mapping to confirm");
+			focusStatusParamOnChange = true;
 			return;
 		}
 		hasPendingMidi = false;
@@ -760,6 +763,7 @@ struct Map23 : Module {
 		learnState = LEARN_IDLE;
 		map23Log(string::f("[map23] Mapping confirmed. slot=%d type=%d channel=%d number=%d", getSelectedSlotIndex() + 1, (int) getSelectedSlot().messageType, getSelectedSlot().midiChannel, getSelectedSlot().midiNumber));
 		setStatus("Mapped");
+		focusStatusParamOnChange = true;
 		updateDisplayTexts();
 		markUndoCommit();
 	}
@@ -1423,15 +1427,18 @@ struct Map23Widget : ModuleWidget {
 		}
 		bool allowShortcut = moduleHasFocus || (module->learnState != Map23::LEARN_IDLE);
 		if (allowShortcut && APP && APP->window && APP->window->win) {
-			int lState = glfwGetKey(APP->window->win, GLFW_KEY_L);
+			int keyState = glfwGetKey(APP->window->win, GLFW_KEY_1);
 			bool cmdHeld =
 				glfwGetKey(APP->window->win, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS ||
 				glfwGetKey(APP->window->win, GLFW_KEY_RIGHT_SUPER) == GLFW_PRESS ||
 				glfwGetKey(APP->window->win, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
 				glfwGetKey(APP->window->win, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
-			bool comboHeld = (lState == GLFW_PRESS) && cmdHeld;
+			bool shiftHeld =
+				glfwGetKey(APP->window->win, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+				glfwGetKey(APP->window->win, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+			bool comboHeld = (keyState == GLFW_PRESS) && cmdHeld && shiftHeld;
 			if (comboHeld && !commandLWasHeld) {
-				map23Log(string::f("[map23] Command+L shortcut triggered. slot=%d", module->getSelectedSlotIndex() + 1));
+				map23Log(string::f("[map23] Command+Shift+1 shortcut triggered. slot=%d", module->getSelectedSlotIndex() + 1));
 				if (module->learnState == Map23::LEARN_MIDI && module->hasPendingMidi) {
 					module->confirmPendingMapping();
 				}
@@ -1448,6 +1455,12 @@ struct Map23Widget : ModuleWidget {
 			statusField->setLockedText("Mapping status: " + module->statusText);
 			module->statusChangedForUI = false;
 		}
+		if (module->focusStatusParamOnChange) {
+			if (statusParamWidget && APP && APP->event) {
+				APP->event->setSelectedWidget(statusParamWidget);
+			}
+			module->focusStatusParamOnChange = false;
+		}
 		if (lastMidiValueField)
 			lastMidiValueField->setLockedText("Last MIDI value: " + module->lastMidiValueText);
 	}
@@ -1457,7 +1470,7 @@ struct Map23Widget : ModuleWidget {
 		Map23* module = getModule<Map23>();
 		if (!module)
 			return false;
-		if (action == GLFW_PRESS && (mods & RACK_MOD_CTRL) && key == GLFW_KEY_L) {
+		if (action == GLFW_PRESS && (mods & RACK_MOD_CTRL) && (mods & GLFW_MOD_SHIFT) && key == GLFW_KEY_1) {
 			if (module->learnState == Map23::LEARN_MIDI && module->hasPendingMidi) {
 				module->confirmPendingMapping();
 			}
