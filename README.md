@@ -1,10 +1,6 @@
 # map23
 
-<!-- OWNER DESCRIPTION TEXT GOES HERE: the module owner will type/paste the
-     description of what this module is. The agent replaces this comment block
-     with that verbatim text. Everything below is written by the agent. -->
-
-_Placeholder — module description to be supplied by the owner._
+This is Map23, a plugin module for VCV Rack. As rack access has only very recently made VCV Rack accessible to blind users, one of the things I was struggling with was how to map a MIDI controller accessibly to modules within VCV Rack. Map23 is the plugin which allows me to do this successfully. The way it works, activate Map23, move to the module you want to control, select the particular parameter you want to control with your MIDI controller, move your MIDI controller and then click a confirmation button and Map23 maps that particular controller. This plugin is fully compatible with rack access and should be 100% usable by those blind users using screen readers. This plugin was vibe coded with AI, OpenCode specifically. I am not a software developer and I do not claim to be. If you are a user, then feel free to enjoy this plugin and submit any bug reports or errors you might find. If you are a developer and you feel that you can make a meaningful improvement to this plugin, then feel free to submit your contributions for review.
 
 An accessible MIDI mapping module for VCV Rack, designed to work well with
 RackAccess and keyboard/screen-reader use (especially VoiceOver on macOS)
