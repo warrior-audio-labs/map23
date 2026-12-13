@@ -98,6 +98,12 @@ struct Map23 : Module {
 		LEARN_MIDI = 2
 	};
 
+	enum GroupLearnState {
+		GROUP_IDLE = 0,
+		GROUP_TARGET = 1,
+		GROUP_MIDI = 2
+	};
+
 	struct SlotMapping {
 		bool enabled = true;
 		bool hasTarget = false;
@@ -117,6 +123,11 @@ struct Map23 : Module {
 		float smoothedValue = 0.f;
 		bool hasSmoothedValue = false;
 		bool toggleState = false;
+	};
+
+	struct StagedMapping {
+		int slotIndex = -1;
+		SlotMapping mapping;
 	};
 
 	struct MidiNumberParamQuantity : ParamQuantity {
@@ -233,6 +244,13 @@ struct Map23 : Module {
 	std::vector<int64_t> learnParamModuleIds;
 	std::vector<int> learnParamIds;
 	bool needsLearnSnapshot = false;
+
+	// Group learn (staged batch)
+	GroupLearnState groupLearnState = GROUP_IDLE;
+	std::vector<StagedMapping> stagedMappings;
+	int groupNextSlotIndex = 0;
+	int groupCurrentSlotIndex = -1;
+	SlotMapping groupPendingSlot;
 
 	// 14-bit CC / NRPN detection helpers
 	bool nrpnMsbSeen = false;
@@ -406,6 +424,117 @@ struct Map23 : Module {
 		mappedTargetText = getMappedTargetText();
 	}
 
+	int findNextEmptySlot(int startIndex) const {
+		for (int i = 0; i < SLOT_COUNT; i++) {
+			int idx = (startIndex + i) % SLOT_COUNT;
+			if (!slots[idx].hasTarget)
+				return idx;
+		}
+		return -1;
+	}
+
+	void cancelGroupLearn(const std::string& reason = "Group learn canceled") {
+		if (groupLearnState == GROUP_IDLE && stagedMappings.empty())
+			return;
+		int staged = (int) stagedMappings.size();
+		groupLearnState = GROUP_IDLE;
+		groupCurrentSlotIndex = -1;
+		groupPendingSlot = SlotMapping();
+		stagedMappings.clear();
+		needsLearnSnapshot = false;
+		hasPendingMidi = false;
+		hasPendingOldSlot = false;
+		resetMidiDetectionState();
+		cancelUndoCapture();
+		if (staged > 0)
+			setStatus(string::f("%s (%d staged mapping%s discarded).", reason.c_str(), staged, staged == 1 ? "" : "s"));
+		else
+			setStatus(reason);
+		focusStatusParamOnChange = true;
+		map23Log(string::f("[map23] Group learn canceled. staged=%d", staged));
+	}
+
+	void startGroupLearn() {
+		if (learnState != LEARN_IDLE) {
+			setStatus("Cancel normal learn first");
+			focusStatusParamOnChange = true;
+			return;
+		}
+		if (groupLearnState != GROUP_IDLE) {
+			setStatus("Group learn already active");
+			focusStatusParamOnChange = true;
+			return;
+		}
+		int start = findNextEmptySlot(getSelectedSlotIndex());
+		if (start < 0) {
+			setStatus("Group learn: no empty slots available");
+			focusStatusParamOnChange = true;
+			return;
+		}
+		stagedMappings.clear();
+		groupNextSlotIndex = start;
+		groupCurrentSlotIndex = -1;
+		groupPendingSlot = SlotMapping();
+		groupLearnState = GROUP_TARGET;
+		lastTouchedModuleId = -1;
+		lastTouchedParamId = -1;
+		needsLearnSnapshot = true;
+		resetMidiDetectionState();
+		setStatus(string::f("Group learn started. Touch target for Slot %d.", groupNextSlotIndex + 1));
+		map23Log(string::f("[map23] Group learn started. slot=%d", groupNextSlotIndex + 1));
+	}
+
+	void saveGroupLearn() {
+		if (groupLearnState == GROUP_IDLE && stagedMappings.empty()) {
+			setStatus("No group learn active");
+			focusStatusParamOnChange = true;
+			return;
+		}
+		if (stagedMappings.empty()) {
+			setStatus("Group learn: no staged mappings to save");
+			focusStatusParamOnChange = true;
+			return;
+		}
+		// One undo step for the whole batch.
+		cancelUndoCapture();
+		json_t* oldJ = toJson();
+
+		for (const auto& staged : stagedMappings) {
+			if (staged.slotIndex < 0 || staged.slotIndex >= SLOT_COUNT)
+				continue;
+			slots[staged.slotIndex] = staged.mapping;
+		}
+		int count = (int) stagedMappings.size();
+		groupLearnState = GROUP_IDLE;
+		groupCurrentSlotIndex = -1;
+		groupPendingSlot = SlotMapping();
+		stagedMappings.clear();
+		needsLearnSnapshot = false;
+		hasPendingMidi = false;
+		hasPendingOldSlot = false;
+		resetMidiDetectionState();
+
+		json_t* newJ = toJson();
+		if (APP && APP->history && oldJ && newJ) {
+			history::ModuleChange* h = new history::ModuleChange;
+			h->moduleId = id;
+			h->name = "group learn mappings";
+			h->oldModuleJ = oldJ;
+			h->newModuleJ = newJ;
+			APP->history->push(h);
+		}
+		else {
+			if (oldJ) json_decref(oldJ);
+			if (newJ) json_decref(newJ);
+		}
+
+		syncParamsFromSelectedSlot();
+		updateDisplayTexts();
+		setStatus(string::f("Group learn saved (%d mapping%s).", count, count == 1 ? "" : "s"));
+		focusStatusParamOnChange = true;
+		map23Log(string::f("[map23] Group learn saved. count=%d", count));
+	}
+
 	void cancelLearn() {
 		if (hasPendingMidi && hasPendingOldSlot) {
 			getSelectedSlot() = pendingOldSlot;
@@ -423,6 +552,11 @@ struct Map23 : Module {
 	}
 
 	void startLearn() {
+		if (groupLearnState != GROUP_IDLE) {
+			setStatus("Group learn active. Save or cancel group learn first");
+			focusStatusParamOnChange = true;
+			return;
+		}
 		if (learnState != LEARN_IDLE) {
 			cancelLearn();
 			return;
@@ -662,6 +796,12 @@ struct Map23 : Module {
 			cancelUndoCapture();
 			setStatus("Idle");
 		}
+		else if (groupLearnState != GROUP_IDLE) {
+			// Keep group learn active; selected slot is just the UI view.
+			setStatus(groupLearnState == GROUP_TARGET
+				? string::f("Group learn active. Touch target for Slot %d.", groupNextSlotIndex + 1)
+				: string::f("Group learn active. Move MIDI for Slot %d.", groupCurrentSlotIndex + 1));
+		}
 		lastMidiValueText = "None";
 	}
 
@@ -701,6 +841,28 @@ struct Map23 : Module {
 		if (paramId < 0 || paramId >= (int) targetModule->params.size())
 			return;
 
+		// Group learn target phase
+		if (groupLearnState == GROUP_TARGET) {
+			groupCurrentSlotIndex = groupNextSlotIndex;
+			groupPendingSlot = SlotMapping();
+			groupPendingSlot.hasTarget = true;
+			groupPendingSlot.targetModuleId = targetModule->id;
+			groupPendingSlot.targetParamId = paramId;
+			groupPendingSlot.targetModuleName = targetModule->model ? targetModule->model->name : "Module";
+			groupPendingSlot.targetParamName = targetModule->paramQuantities[paramId] ? targetModule->paramQuantities[paramId]->name : string::f("Param %d", paramId + 1);
+			lastTouchedModuleId = targetModule->id;
+			lastTouchedParamId = paramId;
+			groupLearnState = GROUP_MIDI;
+			resetMidiDetectionState();
+			hasPendingMidi = false;
+			map23Log(string::f("[map23] Group target captured. slot=%d module=%s param=%s", groupCurrentSlotIndex + 1, groupPendingSlot.targetModuleName.c_str(), groupPendingSlot.targetParamName.c_str()));
+			if (midiInput.deviceId < 0)
+				setStatus(string::f("Group learn: target captured (Slot %d). Move MIDI control (select MIDI device in module menu).", groupCurrentSlotIndex + 1));
+			else
+				setStatus(string::f("Group learn: target captured (Slot %d). Move MIDI control.", groupCurrentSlotIndex + 1));
+			return;
+		}
+
 		SlotMapping& slot = getSelectedSlot();
 		slot.hasTarget = true;
 		slot.targetModuleId = targetModule->id;
@@ -718,6 +880,61 @@ struct Map23 : Module {
 	}
 
 	void applyMidiToSelectedSlot(MessageType type, int channel, int number, int value, int value2 = -1) {
+		// Group learn MIDI phase: stage immediately and auto-advance.
+		if (groupLearnState == GROUP_MIDI) {
+			SlotMapping staged = groupPendingSlot;
+			staged.enabled = true;
+			staged.messageType = type;
+			staged.midiChannel = channel;
+			staged.midiNumber = number;
+			if (type == MESSAGE_14BIT_CC && value2 >= 0)
+				staged.midiNumber2 = value2;
+			staged.lastMidiValue = value;
+
+			StagedMapping entry;
+			entry.slotIndex = groupCurrentSlotIndex;
+			entry.mapping = staged;
+			stagedMappings.push_back(entry);
+
+			lastMidiValueText = describeMidiValue(type, value);
+			map23Log(string::f("[map23] Group MIDI staged. slot=%d type=%d channel=%d number=%d value=%d stagedCount=%d", groupCurrentSlotIndex + 1, (int) type, channel, number, value, (int) stagedMappings.size()));
+
+			int next = findNextEmptySlot(groupCurrentSlotIndex + 1);
+			// Also skip slots already staged in this batch.
+			int guard = 0;
+			while (next >= 0 && guard < SLOT_COUNT) {
+				bool alreadyStaged = false;
+				for (const auto& s : stagedMappings) {
+					if (s.slotIndex == next) { alreadyStaged = true; break; }
+				}
+				if (!alreadyStaged && !slots[next].hasTarget)
+					break;
+				next = (next + 1) % SLOT_COUNT;
+				guard++;
+				if (guard >= SLOT_COUNT) { next = -1; break; }
+			}
+
+			if (next < 0) {
+				groupLearnState = GROUP_IDLE;
+				groupCurrentSlotIndex = -1;
+				lastTouchedModuleId = -1;
+				lastTouchedParamId = -1;
+				setStatus(string::f("Group learn: staged %d mapping%s. No more empty slots. Choose Save group learn.", (int) stagedMappings.size(), stagedMappings.size() == 1 ? "" : "s"));
+			}
+			else {
+				groupNextSlotIndex = next;
+				groupCurrentSlotIndex = -1;
+				groupLearnState = GROUP_TARGET;
+				needsLearnSnapshot = true;
+				lastTouchedModuleId = -1;
+				lastTouchedParamId = -1;
+				resetMidiDetectionState();
+				setStatus(string::f("Group learn: staged %d mapping%s (Slot %d). Touch next target (Slot %d).", (int) stagedMappings.size(), stagedMappings.size() == 1 ? "" : "s", entry.slotIndex + 1, groupNextSlotIndex + 1));
+			}
+			focusStatusParamOnChange = true;
+			return;
+		}
+
 		// Store pending capture and preview detected values. Confirm will finalize.
 		if (!hasPendingMidi) {
 			pendingOldSlot = getSelectedSlot();
@@ -819,7 +1036,7 @@ struct Map23 : Module {
 			bool isMatchingLsb = (status == 0xb && data1 >= 32 && data1 < 64 && cc14MsbSeen[data1 - 32] && ((int) channel + 1 == pendingChannel));
 			if (!isMatchingLsb) {
 				commitPendingLearn();
-				if (learnState == LEARN_IDLE)
+				if (!(learnState == LEARN_MIDI || groupLearnState == GROUP_MIDI))
 					return;
 			}
 		}
@@ -902,19 +1119,12 @@ struct Map23 : Module {
 		}
 	}
 
-	void processMidiLearn() {
+		void processMidiLearn() {
 		midi::Message msg;
 		while (midiInput.tryPop(&msg, argsFrame)) {
 			processMidiLearnMessage(msg);
-			if (learnState == LEARN_IDLE)
+			if (!(learnState == LEARN_MIDI || groupLearnState == GROUP_MIDI))
 				break;
-		}
-		// If we captured a possible 14-bit MSB but no LSB arrived, commit fallback CC.
-		if (learnState == LEARN_MIDI && pendingLearn) {
-			// ~0.25s timeout at 60fps worth of frames; argsFrame is engine frame count.
-			if ((argsFrame - pendingFrame) > 120) {
-				commitPendingLearn();
-			}
 		}
 	}
 
@@ -1063,7 +1273,7 @@ struct Map23 : Module {
 	int64_t argsFrame = 0;
 
 	void processLearnTargetUI() {
-		if (learnState != LEARN_TARGET)
+		if (!(learnState == LEARN_TARGET || groupLearnState == GROUP_TARGET))
 			return;
 		if (!APP || !APP->scene || !APP->scene->rack)
 			return;
@@ -1151,8 +1361,8 @@ struct Map23 : Module {
 		// Target learn is handled in UI thread (widget step) to avoid engine-thread UI access.
 
 		// MIDI.
-		if (learnState == LEARN_MIDI) {
-			// Allow capture/re-capture while waiting for confirmation.
+		if (learnState == LEARN_MIDI || groupLearnState == GROUP_MIDI) {
+			// Allow capture/re-capture while waiting for confirmation (normal) or staged capture (group).
 			processMidiLearn();
 		}
 		else {
@@ -1519,6 +1729,17 @@ struct Map23Widget : ModuleWidget {
 		menu->addChild(createMenuItem("Confirm pending mapping", "", [=]() {
 			module->confirmPendingMapping();
 			module->flushUndoCapture();
+		}));
+
+		menu->addChild(new MenuSeparator);
+		menu->addChild(createMenuItem("Start group learn", "", [=]() {
+			module->startGroupLearn();
+		}));
+		menu->addChild(createMenuItem("Save group learn", "", [=]() {
+			module->saveGroupLearn();
+		}));
+		menu->addChild(createMenuItem("Cancel group learn", "", [=]() {
+			module->cancelGroupLearn();
 		}));
 
 		menu->addChild(new MenuSeparator);

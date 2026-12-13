@@ -136,3 +136,101 @@ Implemented (code-complete, not user-tested):
 
 ## Next recommended step
 User end-of-cycle test in VCV Rack + RackAccess. Then fix issues found from real feedback.
+
+## Update (2026-12-04, later test cycle)
+
+### User workflow/decision updates
+- Learn flow changed from auto-save to confirm step:
+  1. Select slot.
+  2. Press `Learn mapping` (or shortcut) to start target learn.
+  3. Touch target VCV control.
+  4. Move MIDI control; mapping is captured as **pending** (not saved yet), MIDI type auto-detected.
+  5. Press `Confirm mapping` (or shortcut) to save mapping.
+  6. Pressing learn again while learning cancels.
+- User requested shortcut: started as Command+L, changed to **Command+Shift+1** (Command+L was not firing; also not a standard VCV Rack shortcut).
+- Shortcut intended behavior: start learn when idle/not pending-confirm, confirm when MIDI is pending.
+- Shortcut scope decision: should work while map23 is in learn mode (even if on another module). Current implementation is global for the map23 module widget instance (best-effort).
+- Spoken feedback compromise accepted: on **confirm/cancel/no-pending-confirm** only, focus moves to `Status` param so RackAccess can speak it; focus stays there (no auto-return). No focus jumping during target/MIDI capture.
+- User said this test cycle is **not a clean install** and test build filename should have **no build number**.
+
+### Code changes made (this cycle)
+- `src/Map23.cpp`:
+  - Added confirm-step learn flow (`confirmPendingMapping`, `hasPendingMidi`, pending MIDI state fields).
+  - Note mappings toggle on note-on (momentary-hold issue fixed in code; needs user validation).
+  - Added `Status` param (`STATUS_PARAM`) that exposes status text via `StatusParamQuantity::getDisplayValueString()` and bumps value on status changes to help RackAccess announce value changes.
+  - Added debug logging to `~/Library/Application Support/Rack2/map23-debug.log` and Rack `log.txt` with `[map23]` prefix (`map23Log`).
+  - Removed focus-stealing to status text field (caused keyboard navigation lockup). Read-only text field is non-trapping.
+  - Added focus move to `Status` param only on confirm/cancel/no-pending-confirm (`focusStatusParamOnChange` flag).
+  - Blocked self-map23 target capture (`isOwnParam` checks module/model).
+  - Shortcut handling: `onHoverKey`/`onSelectKey` + GLFW polling fallback in `Map23Widget::step()`; logs `Command+Shift+1 shortcut triggered...` with moduleId/slot/learnState/pending.
+  - Added one-frame global shortcut guard (`lastShortcutFrame`) to avoid double-trigger across multiple map23 widgets.
+  - Added module context menu actions: `Start/cancel learn mapping` and `Confirm pending mapping`.
+- `res/Map23.svg`: added Status label/control position.
+- `plugin.json`: module/plugin identity already set to `map23` / `Map23`.
+
+### Debug/log findings
+- Log path: `~/Library/Application Support/Rack2/map23-debug.log` (also mirrored to Rack log as `[map23]`).
+- Confirmed from logs: target capture works, MIDI learn/capture works, confirm works, note toggling uses note-on values.
+- Command+L was not firing (no trigger log lines). Command+Shift+1 fires intermittently in real use; logs show some triggers for learn/confirm but misses too. Root cause not fully resolved (likely Rack/RackAccess key routing/focus timing). Buttons/menu actions are reliable.
+- One observed bug: map23 captured its own Status param as target; fixed by blocking self-map23 targets.
+
+### Build/package/install notes (important)
+- Working build command: `make -j4 RACK_DIR="$HOME/Rack-SDK"`.
+- Package command: `make dist RACK_DIR="$HOME/Rack-SDK"` (creates `dist/map23-2.0.0-mac-arm64.vcvplugin`).
+- Test build copy target used by user: `/Users/studiomac/Desktop/test builds/mac/map23/map23-mac-arm64.vcvplugin` (no build number in filename, per user request).
+- **Mistake found 2026-12-04:** a stale package was copied to Desktop once; the desktop `.vcvplugin` did not contain new menu strings even though source/build had them. Before copying, verify package contents, e.g. extract and `strings map23/plugin.dylib | grep "Start/cancel learn mapping"`.
+- Installed Rack plugin path on this machine: `~/Library/Application Support/Rack2/plugins-mac-arm64/map23/` (contains `plugin.dylib`, `plugin.json`, `res/`). Copying only to Desktop does NOT update the installed Rack plugin.
+- Rack must be quit/reopened after installing updated plugin (dylib is loaded at startup).
+- Latest copied package (verified): `/Users/studiomac/Desktop/test builds/mac/map23/map23-mac-arm64.vcvplugin` (hash `c242cf35329f8fadb65c32c9e758e3647922f203`, contains new context menu strings).
+
+### Current status
+- Mapping flow works (user reports generally happy).
+- Reliable controls: `Learn mapping` button, `Confirm mapping` button, module context menu actions.
+- Intermittent: Command+Shift+1 shortcut.
+- Spoken feedback: no automatic speech while moving around modules; Status param/focus-on-confirm-cancel compromise is in place but limited.
+- User still needs to install the verified test build and restart Rack to see new context menu items.
+
+## 2026-12-05 - Group learn idea (design agreed, not implemented)
+
+### User-proposed workflow (preferred)
+- Activate group learn.
+- Select/touch a VCV target, make a MIDI move, store as staged (in memory).
+- Repeat target -> MIDI -> staged for multiple controls.
+- Then save all staged mappings at once.
+- Cancel discards staged mappings.
+
+### Confirmed details
+- Auto-advance to next slot after each staged pair (recommended/confirmed by user).
+- Context-menu actions are acceptable (like existing learn/confirm menu actions).
+- Normal single learn must remain unchanged.
+
+### Notes for future implementation
+- Needs staged mapping state (not committed until save).
+- Needs clear status feedback (e.g. "Staged 2 mappings. Touch next target..." / "Waiting for MIDI...").
+- Needs safe cancel and one undo commit for the whole saved batch.
+- Must remain RackAccess-friendly (standard menu items/params, no hidden gestures).
+
+### Spec doc
+- Added `MIDI Mapping Module Group Learn Spec.md` with confirmed workflow (target -> MIDI -> staged, auto-next-slot, save all/cancel, context menu actions).
+
+- User confirmed agreement with group learn spec (2026-12-05).
+
+## 2026-12-05 - Group learn implemented (code-complete)
+
+### Implemented
+- Context menu actions: `Start group learn`, `Save group learn`, `Cancel group learn`.
+- Flow: target -> MIDI -> staged (in memory), auto-advance to next empty slot, repeat; save commits all staged mappings at once; cancel discards.
+- Group learn is mutually exclusive with normal single learn.
+- Skips already-mapped slots when auto-advancing.
+- One undo history entry for saved batch.
+- Status/focus-status updates for group learn steps.
+
+### Files changed
+- `src/Map23.cpp` (group learn state machine, menu, MIDI/target integration)
+- `MIDI Mapping Module Group Learn Spec.md` (spec)
+- `MemoryWrites.md`
+
+### Build
+- `make -j4 RACK_DIR="$HOME/Rack-SDK"` passes after implementation.
+- Test build copied to `/Users/studiomac/Desktop/test builds/mac/map23/map23-mac-arm64.vcvplugin` (2026-12-05, no build number, no clean install).
+- Deferred possible task (2026-12-10, do not implement without explicit future user go-ahead): opt-in spoken MIDI-move feedback without moving focus, via macOS accessibility announcement from a throttled worker thread (default Off, appended param). User declined for now: any crash risk is unacceptable in a live environment, and the existing Status-focus announcement approach already proved unreliable in map23. Full risk/design note recorded in the main workspace MemoryWrites.md (2026-12-10 entry on deferred ConFlyp/Map23 spoken MIDI feedback).

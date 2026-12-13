@@ -1,12 +1,12 @@
-# AGENTS.md - VCV Rack Accessible Modules
+# AGENTS.md - map23 (Warrior Audio Labs)
 
 ## User context
 - The user is a totally blind VoiceOver user running macOS.
 - The user runs VCV Rack with the RackAccess plugin.
 
 ## Purpose
-The purpose of this project is to design and build accessible VCV Rack modules that adhere to and conform to the RackAccess design philosophy.
-These modules must be compatible with RackAccess and must be easy for a blind VCV Rack user to use.
+The purpose of this project is to design and build `map23`, an accessible VCV Rack MIDI mapping module that adheres to and conforms to the RackAccess design philosophy.
+This module must be compatible with RackAccess and must be easy for a blind VCV Rack user to use.
 
 ## Core design requirements (non-negotiable)
 - RackAccess compatibility is first and foremost in every design decision.
@@ -15,7 +15,7 @@ These modules must be compatible with RackAccess and must be easy for a blind VC
 - Prefer standard VCV Rack widgets, params, ports, menus, and undo/history patterns so RackAccess can expose them reliably.
 - Avoid mouse-only or hidden-gesture-only interactions for important actions.
 - Give params, ports, and menu items clear, specific names.
-- Group related controls sensibly next to each other (for example, gate controls together, length controls together). Keep functional groups contiguous in both panel layout and RackAccess tab order.
+- Group related controls sensibly next to each other. Keep functional groups contiguous in both panel layout and RackAccess tab order.
 
 ## Required references
 - Primary local design reference: `/Users/studiomac/Documents/open code projects/VCV Rack accessible modules/Designing for Rec Access.md`
@@ -25,6 +25,7 @@ Use the local "Designing for Rec Access.md" document as the primary design refer
 
 ## Working approach
 - Collaborate with the user to design modules.
+- Every module design the user describes is for a separate VCV plugin/module package unless the user specifies otherwise.
 - Carry out external research when needed to meet RackAccess compatibility, accessibility, stability, reliability, and cross-machine compatibility goals.
 - When tradeoffs are needed, choose the option that best preserves RackAccess usability and predictable keyboard/screen-reader behavior.
 - For complex modules (such as sequencers, trackers, and matrices), default to the focused-cell pattern described in the local design document unless the user explicitly requests a different design.
