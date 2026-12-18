@@ -288,8 +288,7 @@ struct Map23 : Module {
 		configParam<SlotParamQuantity>(SLOT_PARAM, 0.f, SLOT_COUNT - 1, 0.f, "Slot");
 		paramQuantities[SLOT_PARAM]->snapEnabled = true;
 
-		configParam<StatusParamQuantity>(STATUS_PARAM, 0.f, 31.f, 0.f, "Status");
-		paramQuantities[STATUS_PARAM]->snapEnabled = true;
+		configButton<StatusParamQuantity>(STATUS_PARAM, "Status (read only)");
 
 		configButton(LEARN_MAPPING_PARAM, "Learn mapping");
 		configButton(CONFIRM_MAPPING_PARAM, "Confirm mapping");
@@ -1562,7 +1561,7 @@ struct Map23Widget : ModuleWidget {
 
 		// Slot navigation group
 		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(18.f, 36.f)), module, Map23::SLOT_PARAM));
-		statusParamWidget = createParamCentered<RoundBlackKnob>(mm2px(Vec(32.f, 36.f)), module, Map23::STATUS_PARAM);
+		statusParamWidget = createParamCentered<VCVButton>(mm2px(Vec(32.f, 36.f)), module, Map23::STATUS_PARAM);
 		addParam(statusParamWidget);
 
 		// Status feedback group (tabbable read-only text fields)
